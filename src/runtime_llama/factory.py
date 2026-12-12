@@ -6,6 +6,7 @@ from typing import Any
 
 from runtime_llama.adapters.embedding import LlamaCppEmbeddingAdapter
 from runtime_llama.adapters.llama import LlamaCppAdapter
+from runtime_llama.adapters.radiance import RadianceAdapter
 from runtime_llama.adapters.strata import StrataAdapter
 from runtime_llama.adapters.automatic import AutoRuntimeAdapter
 from runtime_llama.client import LlamaCppClient
@@ -26,6 +27,7 @@ def _profile(
                 "llama.cpp",
                 "llama_cpp",
                 "strata",
+                "radiance",
                 "auto",
             }:
                 raise ValueError("unsupported runtime backend")
@@ -59,7 +61,15 @@ def build_adapter(
         if client is not None:
             raise ValueError("automatic routing owns its endpoint-specific clients")
         return AutoRuntimeAdapter(profile)
-    adapter = StrataAdapter if profile.backend == "strata" else LlamaCppAdapter
+    adapters = {
+        "llamacpp": LlamaCppAdapter,
+        "strata": StrataAdapter,
+        "radiance": RadianceAdapter,
+    }
+    adapter = adapters.get(profile.backend)
+    if adapter is None:
+        # A backend is never assigned to llama.cpp by falling through.
+        raise ValueError("unsupported runtime backend")
     return adapter.from_profile(profile, client=client)
 
 

@@ -39,35 +39,79 @@ def runtime():
                 if state["hold_get"]:
                     state["release"].wait(2)
                 if self.path == "/health":
-                    payload = {
-                        "status": "ok",
-                        "service": backend,
-                        "loaded": state["loaded"],
-                        "model": model,
-                    }
+                    if backend == "radiance":
+                        # Radiance answers the aggregated form: no service name
+                        # and no loaded flag, one observed state per model.
+                        payload = {
+                            "status": "ok",
+                            "models": {
+                                model: "resident" if state["loaded"] else "parked"
+                            },
+                        }
+                    else:
+                        payload = {
+                            "status": "ok",
+                            "service": backend,
+                            "loaded": state["loaded"],
+                            "model": model,
+                        }
                 elif self.path == "/props":
-                    payload = {
-                        "build_info": "Strata 0.1.52"
-                        if backend == "strata"
-                        else "b12345-aabbccd",
-                        "model_alias": model,
-                        "is_sleeping": not state["loaded"],
-                        "default_generation_settings": {"n_ctx": 4096},
-                        "total_slots": 1,
-                    }
+                    if backend == "radiance":
+                        payload = {
+                            "version": "2.9.0",
+                            "build_info": "radiance 2.9.0",
+                            "role": "model",
+                            "model_alias": model,
+                            "is_sleeping": not state["loaded"],
+                            "default_generation_settings": {"n_ctx": 4096},
+                            "total_slots": 4,
+                        }
+                    else:
+                        payload = {
+                            "build_info": "Strata 0.1.52"
+                            if backend == "strata"
+                            else "b12345-aabbccd",
+                            "model_alias": model,
+                            "is_sleeping": not state["loaded"],
+                            "default_generation_settings": {"n_ctx": 4096},
+                            "total_slots": 1,
+                        }
                 elif self.path == "/v1/models":
-                    payload = {
-                        "data": [
-                            {
-                                "id": model,
-                                "aliases": ["requested-alias"],
-                                "status": {
-                                    "value": "loaded" if state["loaded"] else "unloaded"
-                                },
-                                "meta": {"n_ctx": 4096},
-                            }
-                        ]
-                    }
+                    if backend == "radiance":
+                        payload = {
+                            "data": [
+                                {
+                                    "id": model,
+                                    "object": "model",
+                                    "owned_by": "radiance",
+                                    "max_model_len": 4096,
+                                    "state": "resident"
+                                    if state["loaded"]
+                                    else "parked",
+                                    "capabilities": {
+                                        "chat": True,
+                                        "tools": True,
+                                        "reasoning": True,
+                                        "embedding": False,
+                                    },
+                                }
+                            ]
+                        }
+                    else:
+                        payload = {
+                            "data": [
+                                {
+                                    "id": model,
+                                    "aliases": ["requested-alias"],
+                                    "status": {
+                                        "value": "loaded"
+                                        if state["loaded"]
+                                        else "unloaded"
+                                    },
+                                    "meta": {"n_ctx": 4096},
+                                }
+                            ]
+                        }
                 else:
                     self.send_error(404)
                     return
@@ -455,3 +499,95 @@ def test_health_cannot_republish_selection_after_close(runtime, monkeypatch):
     assert api.selected_runtime is None
     assert api.current_catalog is None
     assert not api._runtime_operations
+
+
+RADIANCE_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "integer"}},
+    "required": ["value"],
+    "additionalProperties": False,
+}
+
+
+def test_mixed_runtimes_route_to_radiance_with_radiance_request_shape(runtime):
+    native, native_state = runtime("llamacpp", model="native-model")
+    strata, strata_state = runtime("strata", model="strata-model")
+    other, other_state = runtime(
+        "radiance", model="radiance-model", answer='{"value": 1}'
+    )
+    api = adapter(
+        [native, strata, other],
+        model="radiance-model",
+        output_mode="json",
+        json_schema=RADIANCE_SCHEMA,
+        reasoning="high",
+    )
+    result = api.generate_with_metadata("hello")
+    assert result.text == '{"value": 1}'
+    assert result.runtime_selection.backend == "radiance"
+    assert result.runtime_selection.model.id == "radiance-model"
+    assert not native_state["posts"] and not strata_state["posts"]
+    assert len(other_state["posts"]) == 1
+    body = other_state["posts"][0][1]
+    assert body["model"] == "radiance-model"
+    # The Radiance child adapter is in use: it sends the spelling the runtime
+    # enforces and the effort word its chat template accepts.
+    assert body["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "runtime_llama_response",
+            "schema": RADIANCE_SCHEMA,
+        },
+    }
+    assert body["reasoning_effort"] == "xhigh"
+    assert not api._runtime_operations
+    api.close()
+
+
+@pytest.mark.parametrize(
+    "first,expected",
+    [("radiance", "radiance"), ("llamacpp", "llamacpp")],
+)
+def test_radiance_keeps_the_existing_order_rule_for_a_shared_model_id(
+    runtime, first, expected
+):
+    one, _ = runtime(first, model="shared")
+    other, _ = runtime(
+        "llamacpp" if first == "radiance" else "radiance", model="shared"
+    )
+    api = adapter([one, other])
+    result = api.generate_with_metadata("hello")
+    # Repeated canonical IDs keep using endpoint configuration order: adding a
+    # third backend gives it no priority and no new ambiguity.
+    assert result.runtime_selection.backend == expected
+    api.close()
+
+
+def test_radiance_model_that_is_not_resident_is_not_routed(runtime):
+    endpoint, state = runtime("radiance")
+    state["loaded"] = False
+    api = adapter([endpoint])
+    with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
+        api.generate("hello")
+    assert not state["posts"]
+    api.close()
+
+
+def test_model_absent_from_a_radiance_endpoint_keeps_the_unavailable_error(runtime):
+    endpoint, state = runtime("radiance", model="another")
+    api = adapter([endpoint])
+    with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
+        api.generate("hello")
+    assert not state["posts"]
+    api.close()
+
+
+def test_radiance_endpoint_rejects_embeddings_routing_before_inference(runtime):
+    endpoint, state = runtime("radiance")
+    api = adapter([endpoint])
+    catalog = api.discover_models()
+    assert [item.backend for item in catalog.runtimes] == ["radiance"]
+    with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
+        catalog.select("shared", purpose="embedding")
+    assert not state["posts"]
+    api.close()

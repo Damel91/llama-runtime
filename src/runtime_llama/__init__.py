@@ -84,6 +84,7 @@ from runtime_llama.model_discovery import (
     discover_models,
 )
 from runtime_llama.adapters.llama import LlamaCppAdapter
+from runtime_llama.adapters.radiance import RadianceAdapter
 from runtime_llama.adapters.strata import StrataAdapter
 from runtime_llama.adapters.automatic import AutoRuntimeAdapter
 from runtime_llama.runtime_discovery import (
@@ -105,6 +106,7 @@ __version__ = "0.22.0"
 __all__ = [
     "StrataAdapter",
     "AutoRuntimeAdapter",
+    "RadianceAdapter",
     "RuntimeBackend",
     "RuntimeSelection",
     "RuntimeEndpoint",

@@ -7,13 +7,15 @@ live here; no inference process, model or MCP server is managed by this client.
 
 from __future__ import annotations
 
-from copy import deepcopy
-import json
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from runtime_llama.adapters.llama import LlamaCppAdapter
 from runtime_llama.errors import LLMBackendError, LLMTimeoutError
 from runtime_llama.runtime_discovery import _normalize_strata_entries
+from runtime_llama.structured_output import (
+    json_schema_response_format,
+    structured_response_validator,
+)
 
 
 class StrataAdapter(LlamaCppAdapter):
@@ -30,106 +32,12 @@ class StrataAdapter(LlamaCppAdapter):
     _strata_tool_stream = True
 
     def _json_response_format(self, schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        if schema is None:
-            return {"type": "json_object"}
-        return {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "runtime_llama_response",
-                "schema": deepcopy(schema),
-                "strict": True,
-            },
-        }
+        return json_schema_response_format(schema)
 
     def _response_validator(
         self, body: Mapping[str, Any]
     ) -> Optional[Callable[[str], None]]:
-        response = body.get("response_format")
-        if response is None:
-            return None
-        if not isinstance(response, Mapping):
-            raise ValueError("strata_response_format_must_be_an_object")
-        kind = response.get("type")
-        if kind == "text":
-            return None
-        if kind not in {"json_object", "json_schema"}:
-            raise ValueError("strata_unsupported_response_format")
-        validator = None
-        if kind == "json_schema":
-            spec = response.get("json_schema")
-            if (
-                not isinstance(spec, Mapping)
-                or not isinstance(spec.get("schema"), dict)
-                or not isinstance(spec.get("name"), str)
-                or not spec["name"]
-                or ("strict" in spec and type(spec["strict"]) is not bool)
-            ):
-                raise ValueError("strata_invalid_json_schema_format")
-            from jsonschema import validators
-            from jsonschema.exceptions import SchemaError
-            from referencing import Registry
-
-            schema = deepcopy(spec["schema"])
-            # Strata accepts local references only. Validate the same boundary
-            # before sending; never fetch a URL supplied by a schema.
-            pending = [schema]
-            visited: set[int] = set()
-            while pending:
-                node = pending.pop()
-                if not isinstance(node, (dict, list)) or id(node) in visited:
-                    continue
-                visited.add(id(node))
-                if isinstance(node, dict):
-                    for key, value in node.items():
-                        if (
-                            key in {"$ref", "$dynamicRef"}
-                            and isinstance(value, str)
-                            and not value.startswith("#")
-                        ):
-                            raise ValueError("strata_schema_requires_local_references")
-                        if isinstance(value, (dict, list)):
-                            pending.append(value)
-                elif isinstance(node, list):
-                    pending.extend(node)
-            try:
-                dialect = schema.get("$schema")
-                if dialect is not None and not isinstance(dialect, str):
-                    raise ValueError("strata_invalid_json_schema")
-                selected = validators.validator_for(schema, default=None)
-                if selected is None:
-                    # An absent dialect uses the current JSON Schema draft;
-                    # an explicit unknown dialect is not silently guessed.
-                    if dialect is not None:
-                        raise ValueError("strata_unknown_json_schema_dialect")
-                    selected = validators.validator_for(schema)
-                selected.check_schema(schema)
-            except (SchemaError, RecursionError):
-                raise ValueError("strata_invalid_json_schema") from None
-            validator = selected(schema, registry=Registry())
-
-        def validate(text: str) -> None:
-            def invalid_constant(value: str) -> None:
-                raise ValueError("non_json_number")
-
-            try:
-                value = json.loads(text, parse_constant=invalid_constant)
-            except (ValueError, RecursionError):
-                raise LLMBackendError("strata_invalid_json_output") from None
-            if not isinstance(value, dict):
-                raise LLMBackendError("strata_json_output_requires_object")
-            if validator is not None:
-                # Do not expose model text, schema content or reference URLs
-                # in a diagnostic. Registry has no remote resource retriever.
-                from referencing.exceptions import Unresolvable
-
-                try:
-                    invalid = next(validator.iter_errors(value), None)
-                except (Unresolvable, RecursionError):
-                    raise LLMBackendError("strata_json_schema_unresolvable") from None
-                if invalid is not None:
-                    raise LLMBackendError("strata_json_schema_mismatch") from None
-
-        return validate
+        return structured_response_validator(body)
 
     def health_status(self) -> Dict[str, Any]:
         """Observe Strata using root GETs only, without auto-loading models."""

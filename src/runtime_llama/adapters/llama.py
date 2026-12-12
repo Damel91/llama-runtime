@@ -428,11 +428,7 @@ class LlamaCppAdapter(LLMAdapter):
             template["enable_thinking"] = enabled
             if enabled and body.get("reasoning_effort") == "none":
                 raise ValueError("llama_reasoning_effort_conflict")
-            effort = (
-                "none"
-                if reasoning == "off"
-                else (reasoning if reasoning in {"low", "medium", "high"} else None)
-            )
+            effort = self._reasoning_effort_word(reasoning)
             if effort is not None:
                 if "reasoning_effort" in body and body["reasoning_effort"] != effort:
                     raise ValueError("llama_reasoning_effort_conflict")
@@ -452,6 +448,16 @@ class LlamaCppAdapter(LLMAdapter):
             response["schema"] = deepcopy(schema)
         return response
 
+    def _reasoning_effort_word(self, reasoning: str) -> Optional[str]:
+        """The provider effort word for one reasoning setting, or ``None``.
+
+        A runtime that does not take one of this project's words maps it here to
+        a word its own chat template accepts; no other word is invented.
+        """
+        if reasoning == "off":
+            return "none"
+        return reasoning if reasoning in {"low", "medium", "high"} else None
+
     def _response_validator(
         self, body: Mapping[str, Any]
     ) -> Optional[Callable[[str], None]]:
@@ -461,6 +467,26 @@ class LlamaCppAdapter(LLMAdapter):
         require complete structured output to check its declared contract.
         """
         return None
+
+    def _accepts_finish_reason(self, value: str) -> bool:
+        """Whether one provider terminal belongs to this runtime's vocabulary.
+
+        A value outside the vocabulary stays a typed failure: an unrecognised
+        terminal never becomes a completed generation.
+        """
+        return value in {"stop", "length", "max_tokens", "tool_calls", "content_filter"}
+
+    def _terminal_reason(self, finish_reason: str) -> str:
+        """Map one accepted provider terminal onto this project's vocabulary.
+
+        A backend whose provider reports a non-success terminal raises its typed
+        failure here rather than returning a terminal reason.
+        """
+        return {
+            "stop": "completed",
+            "length": "length_cap",
+            "max_tokens": "length_cap",
+        }.get(finish_reason, finish_reason)
 
     @staticmethod
     def _positive_integer(value: Any, name: str) -> int:
@@ -790,13 +816,9 @@ class LlamaCppAdapter(LLMAdapter):
                     )
                 observed_finish = choice.get("finish_reason")
                 if observed_finish is not None:
-                    if not isinstance(observed_finish, str) or observed_finish not in {
-                        "stop",
-                        "length",
-                        "max_tokens",
-                        "tool_calls",
-                        "content_filter",
-                    }:
+                    if not isinstance(observed_finish, str) or not (
+                        self._accepts_finish_reason(observed_finish)
+                    ):
                         raise LLMBackendError("llama_unsupported_finish_reason")
                     if finish_reason is not None and finish_reason != observed_finish:
                         raise LLMBackendError("llama_conflicting_finish_reason")
@@ -819,14 +841,7 @@ class LlamaCppAdapter(LLMAdapter):
                 )
             ):
                 validator("".join(response_parts or ()))
-            terminal = {
-                "stop": "completed",
-                "length": "length_cap",
-                "max_tokens": "length_cap",
-            }.get(
-                finish_reason,
-                finish_reason,
-            )
+            terminal = self._terminal_reason(finish_reason)
             yield LLMStreamEvent(
                 kind="terminal",
                 usage=usage,

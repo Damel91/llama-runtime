@@ -307,6 +307,7 @@ class AdapterProfile:
         if not isinstance(self.backend_id, str) or self.backend_id not in {
             "llamacpp",
             "strata",
+            "radiance",
             "auto",
         }:
             raise ValueError("unsupported runtime backend")
@@ -431,7 +432,7 @@ class AdapterProfile:
         backend = {"llama.cpp": "llamacpp", "llama_cpp": "llamacpp"}.get(
             backend, backend
         )
-        if backend not in {"llamacpp", "strata", "auto"}:
+        if backend not in {"llamacpp", "strata", "radiance", "auto"}:
             raise ValueError("unsupported runtime backend")
         # Historical LM Studio lifecycle knobs are never silently accepted.
         forbidden = {

@@ -9,6 +9,7 @@ from typing import Any, Iterator, Mapping, Optional
 
 from runtime_llama._proxy import proxy_secrets
 from runtime_llama.adapters.llama import LlamaCppAdapter
+from runtime_llama.adapters.radiance import RadianceAdapter
 from runtime_llama.adapters.strata import StrataAdapter
 from runtime_llama.client import CancellationProbe, LlamaCppClient, _cancelled
 from runtime_llama.configuration import AdapterProfile
@@ -21,6 +22,15 @@ from runtime_llama.runtime_discovery import (
     discover_runtimes,
 )
 from runtime_llama.usage import LLMStreamEvent
+
+
+# One child adapter per positively identified backend. A backend that is not
+# here cannot borrow another runtime's request or observation contract.
+_CHILD_ADAPTERS: Mapping[str, type[LlamaCppAdapter]] = {
+    "llamacpp": LlamaCppAdapter,
+    "strata": StrataAdapter,
+    "radiance": RadianceAdapter,
+}
 
 
 @dataclass(eq=False)
@@ -38,7 +48,7 @@ class _DiscoveryCallbackCloseError(LLMBackendError):
 
 
 class AutoRuntimeAdapter(LlamaCppAdapter):
-    """Choose llama.cpp or Strata for the requested, already loaded model.
+    """Choose llama.cpp, Strata or Radiance for the requested, already loaded model.
 
     Endpoint configuration belongs to deployment. A new read-only probe selects
     the backend for each generation; that selection is fixed for the entire
@@ -344,9 +354,10 @@ class AutoRuntimeAdapter(LlamaCppAdapter):
             if closed:
                 client.close()
                 raise LLMCancelledError()
-            adapter_type = (
-                StrataAdapter if selection.backend == "strata" else LlamaCppAdapter
-            )
+            adapter_type = _CHILD_ADAPTERS.get(selection.backend)
+            if adapter_type is None:
+                # A backend that was not identified is never sent to llama.cpp.
+                raise LLMBackendError("runtime_backend_unsupported")
             child = adapter_type.from_profile(selected_profile, client=client)
             child._requested_context_ceiling = self._requested_context_ceiling
             child._observed_context_length = (

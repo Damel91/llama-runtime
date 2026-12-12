@@ -742,3 +742,146 @@ def test_exact_but_unloaded_model_does_not_fall_back_to_different_alias(endpoint
     )
     with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
         catalog.select("chosen")
+
+
+def radiance(endpoint, *, model="flashnext", entry=None, props=None, health=None):
+    """An endpoint answering with the shapes recorded from Radiance 2.9.0."""
+    if entry is None:
+        entry = {
+            "id": model,
+            "object": "model",
+            "created": 1797061831,
+            "owned_by": "radiance",
+            "max_model_len": 8192,
+            "capabilities": {
+                "chat": True,
+                "tools": True,
+                "reasoning": True,
+                "grammar": True,
+                "logprobs": True,
+                "image": True,
+                "embedding": False,
+                "reasoning_efforts": ["none", "minimal", "low", "medium", "xhigh"],
+            },
+            "state": "resident",
+            "priority": 0,
+            "pinned": False,
+            "tp": 2,
+        }
+    if props is None:
+        props = {
+            "version": "2.9.0",
+            "build_info": "radiance 2.9.0",
+            "role": "model",
+            "model_alias": model,
+            "total_slots": 4,
+            "is_sleeping": False,
+            "default_generation_settings": {"n_ctx": 8192},
+        }
+    if health is None:
+        health = {"status": "ok", "models": {model: "resident"}}
+    return server(endpoint, entries=[entry], props=props, health=health)
+
+
+def test_radiance_endpoint_is_a_distinct_backend_beside_llama_cpp(endpoint):
+    native, native_calls = server(endpoint)
+    other, other_calls = radiance(endpoint)
+    catalog = discover_runtimes(
+        [RuntimeEndpoint("native", native), RuntimeEndpoint("other", other)]
+    )
+    assert [item.backend for item in catalog.runtimes] == ["llamacpp", "radiance"]
+    assert catalog.select("flashnext").backend == "radiance"
+    assert catalog.select("flashnext").runtime.endpoint.name == "other"
+    assert catalog.select("chosen").backend == "llamacpp"
+    assert catalog.http_requests == 6
+    assert (
+        native_calls
+        == other_calls
+        == [("/health", None), ("/props", None), ("/v1/models", None)]
+    )
+
+
+def test_radiance_marker_is_not_a_native_build_marker():
+    # The observed identity marker must not be readable as a llama.cpp build,
+    # which is what kept a Radiance endpoint out of the llama.cpp path before
+    # this backend existed and keeps a contradicting identity an error.
+    assert discovery._NATIVE_BUILD.match("radiance 2.9.0") is None
+    assert discovery._runtime_marker("radiance 2.9.0") == "radiance"
+    assert discovery._runtime_marker("radiance") == "radiance"
+    assert discovery._runtime_marker("b11548-781dbc5ac") == "llamacpp"
+
+
+def test_radiance_marker_conflicts_are_never_resolved_by_choice(endpoint):
+    health = {"status": "ok", "service": "strata", "models": {"flashnext": "resident"}}
+    observed = discover_runtimes(
+        [RuntimeEndpoint("other", radiance(endpoint, health=health)[0])]
+    ).runtimes[0]
+    assert observed.backend is None and observed.available is False
+    assert observed.diagnostics == ("runtime_identity_conflict",)
+    forced = discover_runtimes(
+        [RuntimeEndpoint("other", radiance(endpoint)[0], backend="llamacpp")]
+    ).runtimes[0]
+    assert forced.available is False
+    assert forced.diagnostics == ("runtime_identity_conflict",)
+
+
+def test_radiance_reports_state_context_and_only_declared_capabilities(endpoint):
+    url, calls = radiance(endpoint)
+    model = discover_runtimes([RuntimeEndpoint("other", url)]).select("flashnext").model
+    assert model.state == "loaded"
+    assert model.loaded_context == ObservedInt(
+        8192, "root_props.default_generation_settings.n_ctx"
+    )
+    assert model.training_context == ObservedInt(8192, "catalog.context_length")
+    assert model.capabilities.chat is True
+    assert model.capabilities.embeddings is False
+    assert calls == [("/health", None), ("/props", None), ("/v1/models", None)]
+
+
+def test_radiance_model_is_not_selectable_for_embeddings(endpoint):
+    url, _ = radiance(endpoint)
+    catalog = discover_runtimes([RuntimeEndpoint("other", url)])
+    with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
+        catalog.select("flashnext", purpose="embedding")
+
+
+def test_radiance_context_is_left_unproven_when_the_fields_disagree(endpoint):
+    url, _ = radiance(
+        endpoint,
+        props={
+            "build_info": "radiance 2.9.0",
+            "role": "model",
+            "model_alias": "flashnext",
+            "total_slots": 4,
+            "is_sleeping": False,
+            "default_generation_settings": {"n_ctx": 4096},
+        },
+    )
+    model = discover_runtimes([RuntimeEndpoint("other", url)]).select("flashnext").model
+    assert model.state == "loaded"
+    assert model.loaded_context is None
+    assert model.training_context == ObservedInt(8192, "catalog.context_length")
+
+
+def test_radiance_state_word_outside_the_observed_set_stays_unknown(endpoint):
+    # Only "resident" was observed. Another word is never read as loaded and
+    # never read as absent: it stays an unknown state with a fixed diagnostic.
+    url, _ = radiance(endpoint, entry={"id": "flashnext", "state": "parked"})
+    catalog = discover_runtimes([RuntimeEndpoint("other", url)])
+    observed = catalog.runtimes[0]
+    assert observed.backend == "radiance"
+    assert [model.state for model in observed.catalog.models] == ["unknown"]
+    assert "unknown_model_state" in observed.catalog.diagnostics
+    with pytest.raises(LLMBackendError, match="runtime_model_unavailable"):
+        catalog.select("flashnext")
+
+
+def test_radiance_fields_are_never_inferred_when_absent(endpoint):
+    url, _ = radiance(endpoint, entry={"id": "flashnext", "state": "resident"})
+    model = discover_runtimes([RuntimeEndpoint("other", url)]).select("flashnext").model
+    assert model.capabilities.chat is None
+    assert model.capabilities.embeddings is None
+    assert model.training_context is None
+    assert model.loaded_context == ObservedInt(
+        8192, "root_props.default_generation_settings.n_ctx"
+    )

@@ -34,8 +34,9 @@ from runtime_llama.model_discovery import (
     _root_proof,
 )
 
-RuntimeBackend = Literal["llamacpp", "strata"]
-_BACKENDS = {"auto", "llamacpp", "strata"}
+RuntimeBackend = Literal["llamacpp", "strata", "radiance"]
+_BACKENDS = {"auto", "llamacpp", "strata", "radiance"}
+_RADIANCE_LOADED_STATES = frozenset({"resident"})
 _NATIVE_BUILD = re.compile(
     r"(?:b\d+(?:-[0-9a-f]+)?(?:$|[ (])|\d+ \([0-9a-f]{7,40}\)(?:$| )|llama[. _-]?(?:cpp|server))",
     re.I,
@@ -65,7 +66,7 @@ class RuntimeEndpoint:
 
     name: str
     base_url: str
-    backend: Literal["auto", "llamacpp", "strata"] = "auto"
+    backend: Literal["auto", "llamacpp", "strata", "radiance"] = "auto"
     api_key: str | None = field(default=None, repr=False)
     api_key_env: str | None = field(default=None, repr=False)
     verify_ssl: bool = True
@@ -110,7 +111,7 @@ class RuntimeEndpoint:
         )
         if not isinstance(normalized, str) or normalized not in _BACKENDS:
             raise ValueError(
-                "runtime endpoint backend must be auto, llamacpp or strata"
+                "runtime endpoint backend must be auto, llamacpp, strata or radiance"
             )
         object.__setattr__(self, "backend", normalized)
         if not isinstance(self.verify_ssl, bool):
@@ -262,6 +263,8 @@ def _runtime_marker(value: Any) -> RuntimeBackend | None:
     lower = value.lower().strip()
     if lower == "strata" or lower.startswith("strata "):
         return "strata"
+    if lower == "radiance" or lower.startswith("radiance "):
+        return "radiance"
     if lower in {"llama.cpp", "llama-server", "llamacpp"} or _NATIVE_BUILD.match(lower):
         return "llamacpp"
     return None
@@ -332,6 +335,45 @@ def _normalize_strata_entries(
     return filtered
 
 
+def _normalize_radiance_entries(entries: Any) -> list[dict[str, Any]]:
+    """Project Radiance's catalog names onto the fields this library reads.
+
+    Radiance spells the load state ``state``, the served context
+    ``max_model_len`` and embedding support as the singular ``embedding``. Only
+    declared fields are mapped and only to the field that carries the same
+    meaning: an absent field stays absent instead of becoming an inferred one,
+    and a state word that is not the observed loaded marker stays unknown.
+    """
+    if not isinstance(entries, list):
+        raise LLMBackendError("runtime_discovery_invalid_catalog")
+    normalized = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise LLMBackendError("runtime_discovery_invalid_catalog")
+        row = dict(entry)
+        if "status" not in row:
+            state = row.get("state")
+            row["status"] = (
+                "loaded"
+                if isinstance(state, str) and state in _RADIANCE_LOADED_STATES
+                else state
+                if isinstance(state, str)
+                else None
+            )
+        if "context_length" not in row and "max_model_len" in row:
+            row["context_length"] = row["max_model_len"]
+        declared = row.get("capabilities")
+        if isinstance(declared, dict):
+            observed = {}
+            if "chat" in declared:
+                observed["chat"] = declared["chat"]
+            if "embedding" in declared:
+                observed["embeddings"] = declared["embedding"]
+            row["capabilities"] = observed
+        normalized.append(row)
+    return normalized
+
+
 def _catalog(
     payload: Any,
     props: dict[str, Any],
@@ -347,6 +389,10 @@ def _catalog(
     # alias_of relation permits collapsing these duplicate declarations.
     if backend == "strata":
         entries = _normalize_strata_entries(entries, check=check)
+    elif backend == "radiance":
+        if check is not None:
+            check()
+        entries = _normalize_radiance_entries(entries)
     observations = []
     claimed: set[str] = set()
     for entry in entries:
@@ -386,6 +432,30 @@ def _catalog(
             settings = props.get("default_generation_settings")
             context = settings.get("n_ctx") if isinstance(settings, dict) else None
             if type(context) is int and context > 0:
+                observations[0] = replace(
+                    model,
+                    loaded_context=ObservedInt(
+                        context, "root_props.default_generation_settings.n_ctx"
+                    ),
+                )
+    elif backend == "radiance" and len(observations) == 1:
+        model = observations[0]
+        # Radiance declares the served context on the model row and repeats the
+        # loaded context in root props. Both are observations: a disagreement
+        # leaves the loaded context unproven instead of choosing one.
+        if (
+            model.state == "loaded"
+            and model.loaded_context is None
+            and _matching_root_sleep_state(model, props) is False
+        ):
+            settings = props.get("default_generation_settings")
+            context = settings.get("n_ctx") if isinstance(settings, dict) else None
+            declared = model.training_context
+            if (
+                type(context) is int
+                and context > 0
+                and (declared is None or declared.value == context)
+            ):
                 observations[0] = replace(
                     model,
                     loaded_context=ObservedInt(

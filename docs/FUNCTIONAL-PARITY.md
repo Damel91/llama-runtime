@@ -1,7 +1,8 @@
 # Functional contract coverage
 
 `llama-runtime` provides a Python HTTP client, contracts, profiles and adapters
-for LLM generation with llama.cpp or Strata, and embeddings with llama.cpp. The functional comparison
+for LLM generation with llama.cpp, Strata or Radiance, and embeddings with
+llama.cpp. The functional comparison
 below concerns behavior, not identical server protocols or implementations.
 It does not certify live compatibility or consumer acceptance.
 
@@ -23,6 +24,7 @@ the upstream package's bootstrap code. The Python distribution remains
 | Embedding | Optional exact preparation, automatic direct strings, optional text targets, ordered complete/progressive results, finite vectors, consistent dimensions and normalization. | Exact counts use `/tokenize`; ordinary automatic inputs do not. Context, native execution sizes and explicit HTTP policies stay distinct. Inputs are never silently truncated. |
 | Batch recovery | A recognized custom-client 400 splits only its failed POST; automatic 500 isolation retains successful vectors and returns lossless halves for rejected singleton inputs. | No persistent reduced target, ordinary per-input tokenization, saved-budget recalculation or ambiguous transport replay. A generic server error does not prove context overflow. |
 | MCP data | Data types and validation for integrations, calls, providers, events and results. | There is no MCP executor. Unsupported invocation methods are explicit; provider-specific legacy payloads are not declared llama.cpp APIs. |
+| Radiance backend | Chat, separate reasoning, tool calls with `tool_choice`, structured output, usage and native timings on the shared transport, plus runtime identity, model state and context read from the fields that runtime serves. | Limited to observed contracts: structured output travels in the `json_schema` spelling and is still checked locally (`json_object` ignores a sibling schema and `strict` is never read); the reasoning effort word is mapped to the words the served template accepts; `abort`, `error` and an empty terminal are typed failures, not completions; the extra native timing counters are not surfaced. Embeddings are absent because that runtime declares them false. See [Radiance runtime contracts](RADIANCE.md). |
 
 ## Operational boundaries
 
@@ -30,7 +32,10 @@ The configured server can be local or remote. Its operator owns builds,
 binaries, processes and loading resources. Automatic mode selects a currently
 loaded matching model among configured endpoints before submitting a request.
 It never launches a runtime, substitutes another model or replays a submitted
-POST on a fallback. See [automatic runtime routing](AUTOMATIC-RUNTIMES.md).
+POST on a fallback. See [automatic runtime routing](AUTOMATIC-RUNTIMES.md). A
+Radiance endpoint is reached through the same rules; what that runtime was
+observed to do, and what remains unverified, is recorded in
+[Radiance runtime contracts](RADIANCE.md).
 
 The selected server's auto-load policy is allowed. The client does not force
 `autoload=false` or independently run a load/unload protocol. Adapter `load()`
