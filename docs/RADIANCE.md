@@ -97,15 +97,38 @@ runtime constant. `video` was `true` while `video_generation` was `false`.
   `predicted_per_second`, `ttft_ms`, `total_ms`, and `draft_n` /
   `draft_n_accepted` when speculative decoding is active.
 
-Structured output was observed for `response_format: {"type":"json_object"}` and
-for `response_format: {"type":"json_schema","json_schema":{…}}`; in both cases
-the schema-conforming text arrived as ordinary `content` and the terminal
-`finish_reason` was `"stop"` (or `"length"` when the budget cut the answer).
+Structured output depends on the spelling. With
+`response_format: {"type":"json_schema","json_schema":{"name":…,"schema":…}}`
+the schema was applied: an intentionally unsatisfiable schema (requiring a
+property `zqx` with `const: "yes"`) still produced exactly `{"zqx": "yes"}` with
+`finish_reason: "stop"`, so the constraint is enforced by grammar. With
+`response_format: {"type":"json_object", "schema": …}` — the shape a llama.cpp
+server accepts — **the schema was silently ignored**: the same impossible schema
+produced `{"Hello": "Hello"}` with `finish_reason: "stop"`. A `strict` field is
+not read at all, so it cannot be claimed as a guarantee. `json_object` without a
+schema produces valid JSON that is otherwise unconstrained.
 `tool_choice: "required"` without `tools` is refused before inference.
 
 Unknown top-level request keys are ignored with a `200`, so llama.cpp-specific
 fields are not refused. Fields that would change the answer are refused by name
 with `unsupported_parameter` rather than silently ignored.
+
+## Reasoning effort
+
+The accepted effort words come from the model's chat template, and this template
+does not take OpenAI's `high`:
+
+| Request | Result |
+| --- | --- |
+| `reasoning_effort: "none"` with `chat_template_kwargs.enable_thinking: false` | `200`, message keys `role` and `content` only, no `reasoning_content`, `finish_reason: "stop"` |
+| `reasoning_effort: "low"` | `reasoning_content` plus `content`, `finish_reason: "stop"` |
+| `reasoning_effort: "xhigh"` with `max_tokens: 20` | reasoning deltas only, empty `content`, `finish_reason: "length"`, `completion_tokens_details.reasoning_tokens` equal to the whole budget |
+| `reasoning_effort: "high"` | `400` `unsupported_value`, `supported: ["none","minimal","low","medium","xhigh"]`, message names `low`, `medium` and `xhigh` |
+
+The effort-word list of this project (`off`, `low`, `medium`, `high`) therefore
+has no direct match for `high` on this runtime: `high` is mapped to the
+runtime's highest accepted word, `xhigh`, and `off` to `none`, which was observed
+to suppress reasoning entirely.
 
 ## Streaming
 
@@ -177,7 +200,13 @@ project starts no replacement request.
 - `429` with `Retry-After` and any overload response were not observed.
 - `/diagnostics` and `/history` answer `403` for a non-local client, so nothing
   in this project may depend on them.
-- The `minimal` and `xhigh` reasoning efforts were not exercised; `low` was.
+- The `minimal` effort was not exercised, and `medium` was not exercised in a
+  generation of its own: both appear in `capabilities.reasoning_efforts`, and the
+  server's own refusal names `low`, `medium` and `xhigh` as what the template
+  takes. `none`, `low`, `xhigh` and the refusal of `high` were exercised.
+- Whether a grammar-constrained `json_schema` answer that is cut by an output cap
+  can leave partial text behind was not measured.
+
 - Rerank, classify, audio, video and image routes are outside this project's
   scope and were not exercised.
 - **No evidence connects this runtime to an anomalous termination that reports
