@@ -1,6 +1,6 @@
 # llama-runtime
 
-**Use llama.cpp and Strata from Python or through a local HTTP relay.**
+**Use llama.cpp, Strata and Radiance from Python or through a local HTTP relay.**
 
 `llama-runtime` connects coding tools, agents and retrieval pipelines to
 inference servers you operate. Give it a model ID and configured endpoints.
@@ -15,8 +15,8 @@ Python **3.11+** · [Latest release](https://github.com/Damel91/llama-runtime/re
 ## What you gain
 
 - **Choose the model in the client.** Discover the loaded catalog on each
-  configured endpoint. Route chat to llama.cpp or Strata by model ID and keep
-  that route for the duration of the call.
+  configured endpoint. Route chat to llama.cpp, Strata or Radiance by model ID
+  and keep that route for the duration of the call.
 - **Build on structured chat.** Send message histories, stream text and
   reasoning, request structured output and access tool calls, token usage and
   terminal outcomes when the server supplies them. Sampling and output budgets
@@ -103,6 +103,7 @@ For release-wheel installation, authentication and HTTP examples, see the
 | What you want to do | Where to go |
 | --- | --- |
 | Discover and route to loaded models | [Automatic routing and Strata](docs/AUTOMATIC-RUNTIMES.md) · [Model discovery API](docs/MODEL-DISCOVERY.md) |
+| Run a Radiance endpoint through the SDK or the relay | [Radiance runtime contracts](docs/RADIANCE.md) |
 | Stream chat, recover tool calls and stop requests | [Tool-call recovery](docs/TOOL-RECOVERY.md) · [Stream timeouts and cancellation](docs/STREAM-TIMEOUTS.md) |
 | Serve a local API and configure OpenCode | [Local relay](docs/RELAY.md) |
 | Prepare inputs and distribute embedding work | [Embedding contracts](docs/EMBEDDING-CONTRACTS.md) · [Automatic embeddings](docs/AUTOMATIC-EMBEDDING.md) · [Replica discovery](docs/AUTOMATIC-EMBEDDING-REPLICAS.md) |
