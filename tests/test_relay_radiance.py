@@ -699,7 +699,9 @@ def test_the_declared_client_format_is_the_one_the_shared_validator_applies():
             assert service.registry.snapshot()["active"] == []
 
 
-def test_opencode_export_uses_the_observed_radiance_context():
+def test_opencode_export_uses_the_observed_radiance_context(
+    isolated_opencode_config_dir,
+):
     with radiance_server() as (radiance_url, state):
         with tcp_relay(
             relay_config(radiance_url, access={"api_key_env": "RELAY_FIXTURE_KEY"})
@@ -756,6 +758,15 @@ def test_opencode_export_uses_the_observed_radiance_context():
                 "/api/admin/opencode/apply", json=payload, headers=headers
             )
             assert applied.status_code == 200
+            # The applied document lands in this run's isolated OpenCode directory:
+            # the suite must never write the OpenCode configuration of its machine.
+            applied_document = json.loads(
+                (isolated_opencode_config_dir / applied.json()["filename"]).read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert MODEL in applied_document["providers"]["llama-relay"]["models"]
+            assert applied_document["model"] == f"llama-relay/{MODEL}"
             v1_apply = api.post(
                 "/api/admin/opencode/apply", json=v1_payload, headers=headers
             )
