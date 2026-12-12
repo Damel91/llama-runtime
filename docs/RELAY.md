@@ -68,12 +68,17 @@ spelling, the same reasoning-effort words and the same typed failures. The relay
 still manages no model, process or hardware.
 
 What that runtime was observed to do, and what was not, is recorded in
-[Radiance runtime contracts](RADIANCE.md). The limits that reach relay behavior:
+[Radiance runtime contracts](RADIANCE.md), and the discovery and routing rules
+that read those fields are in [automatic runtimes](AUTOMATIC-RUNTIMES.md). The
+limits that reach relay behavior:
 
 - Structured output travels as `response_format.type="json_schema"` without
   `strict`, because the runtime ignores `json_object` beside a sibling schema and
   never reads `strict`. A `response_format` supplied by an HTTP client is
-  forwarded unchanged and is not validated at the relay.
+  forwarded unchanged and the relay adds no check of its own; the SDK's existing
+  structured-output check still applies that same declared format, as it already
+  did for llama.cpp and Strata, so an answer that does not satisfy it is a typed
+  failure with a single request.
 - The reasoning effort is sent in the words the served chat template accepts, so
   this project's `high` leaves as that runtime's highest accepted word.
 - The provider terminals `abort`, `error` and the empty string stay failures:

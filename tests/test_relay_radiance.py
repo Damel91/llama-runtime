@@ -8,7 +8,6 @@ real model, template, GPU or server configuration.
 
 from contextlib import contextmanager
 from copy import deepcopy
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
@@ -16,7 +15,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+import time
 from urllib.parse import urlsplit
 
 import pytest
@@ -120,6 +120,9 @@ def radiance_frames(mode, *, include_usage):
                 )
             )
         frames.append(_frame(finish="tool_calls", timings=deepcopy(TIMINGS)))
+    elif mode == "prose":
+        frames.append(_frame(delta={"content": "The heart suit is red."}))
+        frames.append(_frame(finish="stop", timings=deepcopy(TIMINGS)))
     elif mode == "abort":
         frames.append(_frame(delta={"content": "partial"}))
         frames.append(_frame(finish="abort"))
@@ -142,6 +145,8 @@ def buffered_answer(mode):
         "function": {"name": "card_color", "arguments": '{"color":"red"}'},
     }
     message = {"role": "assistant", "content": ANSWER_HEAD + ANSWER_BODY + ANSWER_TAIL}
+    if mode == "prose":
+        message = {"role": "assistant", "content": "The heart suit is red."}
     if mode == "tools":
         message = {"role": "assistant", "content": None, "tool_calls": [call]}
     return {
@@ -164,7 +169,14 @@ def buffered_answer(mode):
 
 @contextmanager
 def radiance_server(
-    *, mode="chat", refusal=None, refusal_status=400, loaded=True, two_models=False
+    *,
+    mode="chat",
+    refusal=None,
+    refusal_status=400,
+    loaded=True,
+    two_models=False,
+    declare_capabilities=True,
+    hold=None,
 ):
     """A synthetic endpoint answering with the recorded Radiance shapes."""
     state = {"posts": [], "gets": []}
@@ -223,22 +235,22 @@ def radiance_server(
                     "default_generation_settings": {"n_ctx": 8192},
                 }
             elif path == "/v1/models":
-                rows = [
-                    {
-                        "id": MODEL,
-                        "object": "model",
-                        "owned_by": "radiance",
-                        "max_model_len": 8192,
-                        "state": "resident" if loaded else "parked",
-                        "capabilities": {
-                            "chat": True,
-                            "tools": True,
-                            "reasoning": True,
-                            "grammar": True,
-                            "embedding": False,
-                        },
+                row = {
+                    "id": MODEL,
+                    "object": "model",
+                    "owned_by": "radiance",
+                    "max_model_len": 8192,
+                    "state": "resident" if loaded else "parked",
+                }
+                if declare_capabilities:
+                    row["capabilities"] = {
+                        "chat": True,
+                        "tools": True,
+                        "reasoning": True,
+                        "grammar": True,
+                        "embedding": False,
                     }
-                ]
+                rows = [row]
                 if two_models:
                     rows.append(
                         {
@@ -266,6 +278,10 @@ def radiance_server(
             if refusal is not None:
                 self.reply(refusal, status=refusal_status)
                 return
+            if hold is not None:
+                # Keeps the request in flight so the relay's own active state can
+                # be read while the runtime is still answering.
+                assert hold.wait(10)
             if body.get("stream"):
                 self.stream_frames(
                     radiance_frames(
@@ -293,7 +309,9 @@ def radiance_server(
         assert not thread.is_alive()
 
 
-def relay_config(radiance_url, *, native_url=None, endpoint_backend="radiance", **llm):
+def relay_config(
+    radiance_url, *, native_url=None, endpoint_backend="radiance", access=None, **llm
+):
     config = default_config()
     endpoints = []
     if native_url is not None:
@@ -307,6 +325,8 @@ def relay_config(radiance_url, *, native_url=None, endpoint_backend="radiance", 
         "stream_idle_timeout_sec": None,
         **llm,
     }
+    if access is not None:
+        config["access"] = {**default_config()["access"], **access}
     return config
 
 
@@ -633,7 +653,7 @@ def test_non_success_provider_terminals_are_never_completions(mode):
 def test_a_client_response_format_is_forwarded_without_rewrite():
     client_format = {"type": "json_object"}
     with radiance_server(mode="chat") as (radiance_url, state):
-        with tcp_relay(relay_config(radiance_url)) as (api, _app, _service):
+        with tcp_relay(relay_config(radiance_url)) as (api, _app, service):
             response = api.post(
                 "/v1/chat/completions",
                 json={
@@ -643,13 +663,47 @@ def test_a_client_response_format_is_forwarded_without_rewrite():
                 },
             )
             assert response.status_code == 200
+            assert response.json()["choices"][0]["message"]["content"] == (
+                ANSWER_HEAD + ANSWER_BODY + ANSWER_TAIL
+            )
             assert len(state["posts"]) == 1
             assert state["posts"][0][1]["response_format"] == client_format
+            summary = service.registry.snapshot()["last_completed"]
+            assert summary["terminal_reason"] == "completed"
+
+
+def test_the_declared_client_format_is_the_one_the_shared_validator_applies():
+    # The relay forwards the client's declared format unchanged. The SDK's
+    # existing structured-output check then applies that same declared format,
+    # for every backend, so an answer that does not satisfy it is a typed
+    # failure with a single request: the relay neither rewrites the request nor
+    # turns the mismatch into a success. This is the behaviour the relay already
+    # had for llama.cpp and Strata, and it is narrower than "never validated".
+    client_format = {"type": "json_object"}
+    with radiance_server(mode="prose") as (radiance_url, state):
+        with tcp_relay(relay_config(radiance_url)) as (api, _app, service):
+            response = api.post(
+                "/v1/chat/completions",
+                json={
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "go"}],
+                    "response_format": client_format,
+                },
+            )
+            assert response.status_code == 502
+            # The existing relay error vocabulary is unchanged: an SDK backend
+            # failure stays relay_upstream_error, whatever raised it.
+            assert response.json()["error"]["code"] == "relay_upstream_error"
+            assert len(state["posts"]) == 1
+            assert state["posts"][0][1]["response_format"] == client_format
+            assert service.registry.snapshot()["active"] == []
 
 
 def test_opencode_export_uses_the_observed_radiance_context():
     with radiance_server() as (radiance_url, state):
-        with tcp_relay(relay_config(radiance_url)) as (api, _app, _service):
+        with tcp_relay(
+            relay_config(radiance_url, access={"api_key_env": "RELAY_FIXTURE_KEY"})
+        ) as (api, _app, _service):
             headers = admin_headers(api)
             catalog = refresh(api, headers)
             revision = catalog["revision"]
@@ -658,6 +712,8 @@ def test_opencode_export_uses_the_observed_radiance_context():
             )
             assert automatic.status_code == 200
             assert MODEL in json.dumps(automatic.json())
+            # The relay's own key reference travels; the key itself never does.
+            assert "{env:RELAY_FIXTURE_KEY}" in json.dumps(automatic.json())
             payload = {
                 "version": "v2",
                 "catalog_revision": revision,
@@ -673,10 +729,40 @@ def test_opencode_export_uses_the_observed_radiance_context():
             exported = api.post("/api/admin/opencode", json=payload, headers=headers)
             assert exported.status_code == 200
             assert json.dumps(exported.json()).count("8192") >= 1
+            assert exported.json()["config"]["providers"]["llama-relay"]["models"][
+                MODEL
+            ]["limit"] == {"context": 8192, "output": 512}
+            assert (
+                exported.json()["config"]["providers"]["llama-relay"]["settings"][
+                    "apiKey"
+                ]
+                == "{env:RELAY_FIXTURE_KEY}"
+            )
+            # The v1 spelling carries the same observed context and limit: only
+            # the OpenCode document shape differs.
+            v1_payload = {**payload, "version": "v1"}
+            v1 = api.post("/api/admin/opencode", json=v1_payload, headers=headers)
+            assert v1.status_code == 200
+            v1_body = v1.json()
+            assert v1_body["version"] == "v1"
+            assert v1_body["filename"] == "opencode-relay-v1.json"
+            provider = v1_body["config"]["provider"]["llama-relay"]
+            assert provider["models"][MODEL]["limit"] == {
+                "context": 8192,
+                "output": 512,
+            }
+            assert v1_body["config"]["model"] == "llama-relay/" + MODEL
             applied = api.post(
                 "/api/admin/opencode/apply", json=payload, headers=headers
             )
             assert applied.status_code == 200
+            v1_apply = api.post(
+                "/api/admin/opencode/apply", json=v1_payload, headers=headers
+            )
+            assert v1_apply.status_code == 400
+            assert (
+                v1_apply.json()["error"]["code"] == "relay_opencode_apply_v2_required"
+            )
             inconsistent = api.post(
                 "/api/admin/opencode",
                 json={
@@ -758,7 +844,7 @@ def test_live_probe_requires_opt_in_and_keeps_the_endpoint_out_of_the_report(
             sys.executable,
             str(root / "probes" / "qualify_radiance.py"),
             "--base-url",
-            "http://secret-host.invalid:8000",
+            "http://secret-host.invalid:59999",
             "--model",
             "secret-model",
             "--output",
@@ -779,15 +865,108 @@ def test_live_probe_requires_opt_in_and_keeps_the_endpoint_out_of_the_report(
     )
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
-    report = probe.report_shell("http://secret-host.invalid:8000", "secret-model")
+    report = probe.report_shell("http://secret-host.invalid:59999", "secret-model")
     wire = json.dumps(report)
     assert "secret-host" not in wire and "invalid" not in wire
-    assert report["origin"]["port"] == 8000
+    assert report["origin"]["port"] == 59999
     assert report["sdk_steps"] == {} and report["relay_steps"] == {}
-    assert report["model_marker"]["characters"] == len("secret-model")
-    assert (
-        report["model_marker"]["sha256"]
-        == hashlib.sha256(b"secret-model").hexdigest()[:16]
-    )
+    # The operator supplied this selector on the command line; the report keeps
+    # it and still keeps the endpoint itself out.
+    assert report["model_selector"] == "secret-model"
     assert report["model_text_retained"] is False
     assert report["credentials_retained"] is False
+
+
+def test_undecleared_radiance_capabilities_stay_unknown():
+    # A row that declares no capabilities yields unknown capabilities: the
+    # catalog does not turn an absent field into an inferred one, and the
+    # export keeps the model out of the automatic chat selection only when the
+    # runtime says chat is false.
+    with radiance_server(declare_capabilities=False) as (radiance_url, _state):
+        with tcp_relay(relay_config(radiance_url)) as (api, _app, _service):
+            catalog = refresh(api, admin_headers(api))
+            model = rows_by_name(catalog)["radiance"]["models"][0]
+            assert model["capabilities"] == {"chat": None, "embeddings": None}
+            assert model["context"] == 8192
+            assert model["opencode_chat"] is True
+
+
+def test_an_explicit_false_chat_capability_is_not_promoted_to_exportable():
+    # The observed runtime declares chat, so the shape under test is the same
+    # fixture with that one declaration flipped: an explicit false must reach
+    # the export rule instead of being read as unknown.
+    def discovery(endpoints, *, timeout, cancellation_probe):
+        catalog = ModelCatalog((observe(MODEL, chat=False),), (), 3, 0.001)
+        return type(
+            "Catalog",
+            (),
+            {
+                "runtimes": (
+                    RuntimeObservation(
+                        endpoints[0],
+                        "radiance",
+                        catalog,
+                        (),
+                        3,
+                        0.001,
+                        True,
+                        MODEL,
+                    ),
+                ),
+                "http_requests": 3,
+                "elapsed_seconds": 0.002,
+            },
+        )()
+
+    config = default_config()
+    config["runtime_endpoints"] = [
+        {
+            "name": "radiance-node",
+            "base_url": "http://radiance.fixture.invalid",
+            "backend": "radiance",
+        }
+    ]
+    service = RelayService(RelayConfigStore(initial_config=config), discovery=discovery)
+    try:
+        catalog = service.refresh_catalog()
+        model = rows_by_name(catalog)["radiance-node"]["models"][0]
+        assert model["capabilities"] == {"chat": False, "embeddings": False}
+        assert model["opencode_chat"] is False
+    finally:
+        service.close()
+
+
+def test_the_active_request_state_reports_the_radiance_backend_and_endpoint():
+    release = Event()
+    with radiance_server(mode="chat", hold=release) as (radiance_url, state):
+        with tcp_relay(relay_config(radiance_url)) as (api, _app, service):
+            caller = Thread(
+                target=lambda: api.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": MODEL,
+                        "messages": [{"role": "user", "content": "go"}],
+                    },
+                ),
+                name="radiance-in-flight",
+            )
+            caller.start()
+            try:
+                deadline = time.monotonic() + 10
+                active = []
+                while time.monotonic() < deadline:
+                    active = service.registry.snapshot()["active"]
+                    if active:
+                        break
+                    time.sleep(0.01)
+                assert len(active) == 1
+                assert active[0]["backend"] == "radiance"
+                assert active[0]["endpoint"] == "radiance"
+                assert active[0]["selected_model"] == MODEL
+                assert active[0]["kind"] == "chat"
+            finally:
+                release.set()
+                caller.join(10)
+            assert not caller.is_alive()
+            assert len(state["posts"]) == 1
+            assert service.registry.snapshot()["active"] == []
