@@ -76,7 +76,7 @@ finally:
     llm.close()
 ```
 
-To configure multiple servers or use Strata, see
+To configure multiple servers or use Strata or Radiance, see
 [automatic runtime discovery](docs/AUTOMATIC-RUNTIMES.md).
 
 ### Use the local relay
@@ -102,7 +102,7 @@ For release-wheel installation, authentication and HTTP examples, see the
 
 | What you want to do | Where to go |
 | --- | --- |
-| Discover and route to loaded models | [Automatic routing and Strata](docs/AUTOMATIC-RUNTIMES.md) · [Model discovery API](docs/MODEL-DISCOVERY.md) |
+| Discover and route to loaded models | [Automatic routing with Strata and Radiance](docs/AUTOMATIC-RUNTIMES.md) · [Model discovery API](docs/MODEL-DISCOVERY.md) |
 | Run a Radiance endpoint through the SDK or the relay | [Radiance runtime contracts](docs/RADIANCE.md) |
 | Stream chat, recover tool calls and stop requests | [Tool-call recovery](docs/TOOL-RECOVERY.md) · [Stream timeouts and cancellation](docs/STREAM-TIMEOUTS.md) |
 | Serve a local API and configure OpenCode | [Local relay](docs/RELAY.md) |
