@@ -377,3 +377,40 @@ def test_config_has_no_catalog_or_model_count_quota():
     validated = validate_config({"model_overrides": overrides})
     assert len(validated["model_overrides"]) == 1100
     assert deepcopy(validated) == validated
+
+
+def test_radiance_endpoint_is_accepted_persisted_and_stays_redacted(tmp_path):
+    secret = "fixture-radiance-key"
+    store = RelayConfigStore(tmp_path / "config.json")
+    accepted = store.replace(
+        0,
+        {
+            "runtime_endpoints": [
+                endpoint("radiance-node", backend="radiance", api_key=secret)
+            ]
+        },
+    )
+    entry = accepted.config["runtime_endpoints"][0]
+    assert entry["name"] == "radiance-node"
+    assert entry["backend"] == "radiance"
+    assert entry["verify_ssl"] is True
+    assert entry["http_connection_policy"] == "close"
+    public = accepted.public()
+    assert secret not in json.dumps(public)
+    assert "/runtime_endpoints/0/api_key" in set(public["secret_fields"])
+    # Persistence and revision semantics do not change for the new backend.
+    reloaded = RelayConfigStore(tmp_path / "config.json").snapshot()
+    assert reloaded.revision == accepted.revision
+    assert reloaded.config["runtime_endpoints"][0]["backend"] == "radiance"
+    assert reloaded.config["runtime_endpoints"][0]["api_key"] == secret
+
+
+@pytest.mark.parametrize("backend", ["radiance.cpp", "RadiaNce", "radiance ", None, 5])
+def test_unknown_endpoint_backend_keeps_the_existing_relay_error(tmp_path, backend):
+    store = RelayConfigStore(tmp_path / "config.json")
+    with pytest.raises(RelayConfigError) as error:
+        store.replace(0, {"runtime_endpoints": [endpoint(backend=backend)]})
+    assert "relay_runtime_endpoint_invalid" in str(error.value)
+    assert "radiance" not in str(error.value).lower()
+    assert store.snapshot().revision == 0
+    assert not store.path.exists()

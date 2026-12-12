@@ -1901,3 +1901,20 @@ def test_server_shutdown_hook_stops_quiet_calls_before_lifespan_wait():
             service.close()
 
     asyncio.run(scenario())
+
+
+def test_console_offers_radiance_without_a_second_backend_list():
+    with client() as (api, _app):
+        page = api.get("/")
+        assert '<option value="radiance">Radiance</option>' in page.text
+        assert page.text.count('<option value="llamacpp">llama.cpp</option>') == 1
+        assert page.text.count('<option value="strata">Strata</option>') == 1
+        assert "Add a llama.cpp, Strata or Radiance endpoint." in page.text
+        # The rows and the draft keep rendering the observed backend: no second
+        # whitelist of runtime names exists in the console code.
+        for asset in (
+            "/static/connections.js",
+            "/static/catalog.js",
+            "/static/config.js",
+        ):
+            assert "radiance" not in api.get(asset).text

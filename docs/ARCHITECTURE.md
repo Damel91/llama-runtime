@@ -8,6 +8,24 @@ selezione propri fino alla chiusura, senza modificare la rotta delle chiamate
 concorrenti. Il probe usa solo GET e non carica modelli. Il motore embedding
 precedente rimane invariato. Dettagli e API: [runtime automatici](AUTOMATIC-RUNTIMES.md).
 
+Il backend LLM Radiance si aggiunge a llama.cpp e Strata, governato in Flower da
+`MILE-000062` e `MILE-000063`, `REQ-000112`–`REQ-000118` e packet
+`PACKET-000068`–`PACKET-000070`, sull'architettura adottata revisione 18
+(`radiance-runtime`, `radiance-inference`, `radiance-runtime-identity`,
+`relay-radiance-peer-backend`). `RadianceAdapter` specializza l'adattatore LLM
+condiviso sul trasporto HTTP esistente: nessuna seconda infrastruttura di
+trasporto, nessun processo o modello gestito. L'identita' del runtime e' il
+marcatore `/props.build_info` che inizia per `radiance`, deliberatamente non
+leggibile come una build llama.cpp; stati, contesto e capacita' del catalogo
+derivano solo dai campi osservati, e le embeddings restano escluse perche' il
+runtime osservato le dichiara false. Il relay usa lo stesso percorso: la
+selezione per richiesta passa da `build_adapter` con il backend osservato, quindi
+forma della richiesta (`json_schema` senza `strict`), parole di effort e
+terminazioni non riuscite coincidono con quelle dell'SDK. Nessuna capacita' e'
+attribuita per compatibilita' di formato OpenAI; i limiti effettivamente
+verificati e cio' che non e' mai stato prodotto dal vivo sono elencati in
+[Radiance runtime contracts](RADIANCE.md).
+
 La base 0.15.0 segue l'architettura adottata revisione 6 di Flower MCP,
 requisiti `REQ-000061`–`REQ-000069`, milestone `MILE-000036`–`MILE-000040`
 e packet `PACKET-000039`–`PACKET-000043`. La precedente

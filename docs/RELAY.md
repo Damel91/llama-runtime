@@ -35,8 +35,9 @@ Omitting `--config` uses a per-user configuration path. Explicit `--host` and
 The console shows when the configured listener differs from the running address.
 
 1. In **Connections**, add each runtime origin without `/v1`. For example,
-   use `http://localhost:8080` for llama.cpp and `http://localhost:8082` for
-   Strata. Leave runtime selection automatic to detect the provider. Endpoint
+   use `http://localhost:8080` for llama.cpp, `http://localhost:8082` for
+   Strata and `http://localhost:8000` for Radiance. Leave runtime selection
+   automatic to detect the provider. Endpoint
    authentication, TLS verification and optional private network routing are
    configured per connection.
 2. Save changes. In **Models**, refresh the catalog and pick an exact model ID.
@@ -55,6 +56,50 @@ The console shows when the configured listener differs from the running address.
 
 Use **Theme** in the header to switch between **Light** and **Dark**. The
 browser remembers your choice for this relay.
+
+## Radiance endpoints
+
+Radiance is a third LLM backend beside llama.cpp and Strata. Choose **Radiance**
+in the connection's **Runtime** field, or leave **Detect automatically**: the
+identity marker is a root `/props` `build_info` that begins with `radiance`. The
+relay selects a runtime per request through the same SDK path that Python callers
+use, so a Radiance request runs on `RadianceAdapter`: the same structured-output
+spelling, the same reasoning-effort words and the same typed failures. The relay
+still manages no model, process or hardware.
+
+What that runtime was observed to do, and what was not, is recorded in
+[Radiance runtime contracts](RADIANCE.md). The limits that reach relay behavior:
+
+- Structured output travels as `response_format.type="json_schema"` without
+  `strict`, because the runtime ignores `json_object` beside a sibling schema and
+  never reads `strict`. A `response_format` supplied by an HTTP client is
+  forwarded unchanged and is not validated at the relay.
+- The reasoning effort is sent in the words the served chat template accepts, so
+  this project's `high` leaves as that runtime's highest accepted word.
+- The provider terminals `abort`, `error` and the empty string stay failures:
+  cancellation, upstream error and a missing terminal. The live endpoint never
+  produced them, so the deterministic tests reproduce them from recorded frames.
+- A provider refusal (unsupported field or value, context overflow, a model not
+  served here) stays a typed relay failure on the existing status vocabulary,
+  with no implicit retry and no provider text in the response.
+- Embeddings are not offered for a Radiance model: the observed runtime declares
+  `embedding: false`, and embedding routes need observed embedding evidence.
+- The additional native timing counters that runtime reports (`ttft_ms`,
+  `total_ms`, `preempted_ms`, `draft_n`) are not part of the shared timing model,
+  so they appear in neither the request summary nor the client stream.
+
+Catalog rows show the state read from the runtime's `state` field, the context
+confirmed from the observed fields, and only the declared capabilities. A state
+word outside the observed set stays unknown, and an unproven loaded context stays
+unknown; the OpenCode export then requires an explicit context, as it does for any
+model whose remote context is unavailable.
+
+`python probes/qualify_radiance.py --allow-live --base-url … --model … --output …
+[--relay]` is the separate opt-in qualification. It exercises the public SDK and,
+with `--relay`, a temporary local relay against your own endpoint, and writes a
+report outside the repository. Live qualification is not part of
+`python -m pytest`, and no behavior of a real model, template or GPU is inferred
+from the deterministic fixtures.
 
 ## Telemetry
 

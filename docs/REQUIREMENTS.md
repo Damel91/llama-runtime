@@ -1,5 +1,12 @@
 # Functional requirements
 
+A Radiance LLM backend is added beside llama.cpp and Strata under Flower
+`REQ-000112`–`REQ-000118`, milestones `MILE-000062` and `MILE-000063` and
+packets `PACKET-000068`–`PACKET-000070`. Its declared capability set is limited
+to what the live endpoint was observed to serve; the recorded contracts and the
+explicit list of what remains unverified are in
+[Radiance runtime contracts](RADIANCE.md).
+
 Version 0.16.0 adds Flower requirements `REQ-000070`–`REQ-000072`, milestone
 `MILE-000041` and packet `PACKET-000044`: Strata LLM compatibility, automatic
 runtime/model discovery with request-local routing, and a verified portable
@@ -42,6 +49,8 @@ ledger or certify a particular deployment.
 | Allow explicit idle-free generation while preserving finite non-SSE budgets and exact-call Stop/cleanup | [Stream timeouts](STREAM-TIMEOUTS.md); nullable config, optional idle transport and adapter tests |
 | Capture bounded thinking diagnostics only when enabled | [Concurrency](CONCURRENCY-AND-DIAGNOSTICS.md); thinking diagnostic tests |
 | Qualify an external Radiance runtime from observed contracts only, and leave every unobserved capability undeclared | [Radiance contracts](RADIANCE.md); operator-authorized live qualification recorded in the lifecycle ledger |
+| Serve chat, separate reasoning, tool calls, structured output and typed failures from a Radiance endpoint through the public SDK, with identity, state and context read only from observed fields | [Radiance contracts](RADIANCE.md); [automatic runtimes](AUTOMATIC-RUNTIMES.md); Radiance adapter, discovery and automatic-routing tests; operator-authorized live SDK qualification recorded in the lifecycle ledger |
+| Offer Radiance in the relay as a peer backend across configuration, console, catalog, per-request selection, telemetry, SSE projection and OpenCode export, without changing llama.cpp or Strata behavior | [Relay](RELAY.md); relay Radiance, relay configuration and console tests; opt-in `probes/qualify_radiance.py` for live SDK and relay qualification |
 
 Use the commands in the [README](../README.md#verification) to run local
 verification. Tests use synthetic inputs and local HTTP fixtures. Live probes
