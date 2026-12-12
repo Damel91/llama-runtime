@@ -1,9 +1,10 @@
 """Bounded live qualification of Radiance through the public SDK and the relay.
 
 Explicit opt-in only. The endpoint is always supplied by the operator on the
-command line: this file and its report contain no address, host name, key,
-prompt or model text. A report records identity, terminal reasons, usage and
-timing counters, and the bounded observations the relay makes.
+command line: this file and its report contain no endpoint address, host name,
+key, prompt or model-generated text. A report records identity, terminal
+reasons, usage and timing counters, and the bounded observations the relay
+makes; the model selector you pass stays yours to read.
 
     python probes/qualify_radiance.py --allow-live \
         --base-url http://<your-host>:<port> --model <served-model> \
@@ -68,10 +69,7 @@ def report_shell(base_url: str, model: str) -> dict:
         "library": runtime_llama.__version__,
         "module": runtime_llama.__file__,
         "origin": origin_marker(base_url),
-        "model_marker": {
-            "characters": len(model),
-            "sha256": hashlib.sha256(model.encode()).hexdigest()[:16],
-        },
+        "model_selector": model,
         "scope": (
             "Bounded Radiance qualification through the public SDK and, with "
             "--relay, through the local relay"
