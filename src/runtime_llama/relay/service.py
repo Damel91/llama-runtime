@@ -38,6 +38,15 @@ from runtime_llama.usage import LLMToolRecoveryReport
 _LOG = logging.getLogger(__name__)
 
 
+def _completion_class(integrity):
+    """The class the library reported for this attempt, if it reported one.
+
+    A generation that never reached a terminal has no class, and the relay does
+    not substitute one: the audit reason then carries why the request failed.
+    """
+    return getattr(integrity, "classification", None)
+
+
 class _Operation:
     def __init__(self, service, kind, model, external_cancel, request_id):
         self.service = service
@@ -74,6 +83,9 @@ class _Operation:
                 raise
         self.done = Event()
         self.owner_thread = get_ident()
+        # The completion class of this attempt, when one was observed. It comes
+        # only from the library's public type: the relay never re-classifies.
+        self.integrity = None
 
     def cancelled(self):
         return self.request.cancelled() or bool(
@@ -209,6 +221,14 @@ class RelayService:
             primary_failed = True
             status = "cancelled" if isinstance(error, LLMCancelledError) else "failed"
             error_code = map_error(error).code
+            if (integrity := getattr(error, "integrity", None)) is not None:
+                # The outcomes that end in a typed failure carry their class on
+                # the failure itself, so it stays visible beside the error code
+                # instead of being lost with the exception.
+                operation.integrity = integrity
+                self.registry.update(
+                    operation.request.request_id, integrity=integrity.to_dict()
+                )
             report = getattr(error, "tool_recovery", None)
             if isinstance(report, LLMToolRecoveryReport):
                 updates = self._tool_recovery_updates(report)
@@ -578,6 +598,11 @@ class RelayService:
             updates["server_timings"] = event.server_timings.to_dict()
         if event.tool_recovery is not None:
             updates.update(self._tool_recovery_updates(event.tool_recovery))
+        if (integrity := getattr(event, "integrity", None)) is not None:
+            # Projected as produced. A generation that never reached a terminal
+            # carries no class, and the relay does not invent one here.
+            operation.integrity = integrity
+            updates["integrity"] = integrity.to_dict()
         if getattr(event, "terminal_reason", ""):
             updates["terminal_reason"] = event.terminal_reason
         if updates:
@@ -585,40 +610,57 @@ class RelayService:
 
     def chat(self, request, *, emit=None, cancel_event=None, request_id=None):
         terminal = None
-        with self._operation(
-            "chat", request.model, cancel_event, request_id
-        ) as operation:
-            selection = self._select(operation, request.model, "llm")
-            adapter = self._per_call_adapter(operation, request, selection)
-            audit = getattr(request, "audit_context", None)
-            if audit is not None:
-                audit.route(selection.model.id, selection.backend)
-                set_observer = getattr(adapter, "_set_tool_audit_observer", None)
-                if callable(set_observer):
-                    set_observer(audit.record)
-            options = {
-                "request_options": request.options,
-                "cancellation_probe": operation.cancelled,
-            }
-            if request.num_predict is not None:
-                options["num_predict"] = request.num_predict
-            if emit is None:
-                result = adapter.generate_with_metadata(request.messages, **options)
-                self._record_event(operation, result)
-                return result
-            events = adapter.stream_with_metadata(
-                request.messages, _progressive_tool_text=True, **options
+        audit = getattr(request, "audit_context", None)
+        # One content-free observation per generation, written whether the
+        # attempt delivered a completion or ended in a typed failure.
+        observed = {"outcome": "completed", "reason": None}
+        try:
+            with self._operation(
+                "chat", request.model, cancel_event, request_id
+            ) as operation:
+                selection = self._select(operation, request.model, "llm")
+                adapter = self._per_call_adapter(operation, request, selection)
+                if audit is not None:
+                    audit.route(selection.model.id, selection.backend)
+                    set_observer = getattr(adapter, "_set_tool_audit_observer", None)
+                    if callable(set_observer):
+                        set_observer(audit.record)
+                options = {
+                    "request_options": request.options,
+                    "cancellation_probe": operation.cancelled,
+                }
+                if request.num_predict is not None:
+                    options["num_predict"] = request.num_predict
+                if emit is None:
+                    result = adapter.generate_with_metadata(request.messages, **options)
+                    self._record_event(operation, result)
+                    observed["reason"] = _completion_class(operation.integrity)
+                    return result
+                events = adapter.stream_with_metadata(
+                    request.messages, _progressive_tool_text=True, **options
+                )
+                try:
+                    for event in events:
+                        operation.check()
+                        self._record_event(operation, event)
+                        if event.kind == "terminal":
+                            terminal = event
+                        else:
+                            emit(event)
+                finally:
+                    events.close()
+                observed["reason"] = _completion_class(operation.integrity)
+        except BaseException as error:
+            observed["outcome"] = (
+                "cancelled" if isinstance(error, LLMCancelledError) else "failed"
             )
-            try:
-                for event in events:
-                    operation.check()
-                    self._record_event(operation, event)
-                    if event.kind == "terminal":
-                        terminal = event
-                    else:
-                        emit(event)
-            finally:
-                events.close()
+            # Without a reached terminal the class does not exist, so the reason
+            # carries why the request failed instead of an invented class.
+            observed["reason"] = map_error(error).code
+            raise
+        finally:
+            if audit is not None:
+                audit.generation(observed["outcome"], reason=observed["reason"])
         # Success is not sent before per-invocation adapters have really closed.
         if terminal is not None:
             emit(terminal)

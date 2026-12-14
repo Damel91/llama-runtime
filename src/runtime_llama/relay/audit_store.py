@@ -64,6 +64,7 @@ _SOURCE_PHASES = {
     "relay_native": {"model_proposal", "model_output"},
     "relay_policy": {"relay_decision"},
     "relay_transport": {"relay_decision"},
+    "relay_inference": {"generation"},
     "executor": {"executor_dispatch", "executor_outcome"},
     "network_monitor": {"network_connection"},
 }
@@ -71,6 +72,9 @@ _PHASE_OUTCOMES = {
     "model_proposal": {"proposed"},
     "model_output": {"literal_markup"},
     "relay_decision": {"approved", "blocked", "withheld", "forwarded"},
+    # One row per chat generation. It carries the completion class as its reason
+    # when the attempt reached a terminal, and the error code when it did not.
+    "generation": {"completed", "failed", "cancelled"},
     "executor_dispatch": {"dispatched", "blocked", "denied", "failed"},
     "executor_outcome": {
         "completed",
@@ -150,9 +154,38 @@ _REASONS = frozenset(
         "undeclared_tool_name",
         "upstream_server_error",
         "visible_output_cap",
+        # Completion classes the library reported for a generation that reached a
+        # terminal. They are structural labels, never model text.
+        "final_content",
+        "valid_tool_call",
+        "reasoning_only",
+        "empty_completion",
+        "output_budget_exhausted",
+        "invalid_tool_proposal",
+        "transport_interrupted",
+        "timeout",
+        "runaway_repetition",
+        "unknown",
+        # Safe error codes a chat invocation can end with. They are the codes
+        # map_error() can return for this path; a reason outside the vocabulary
+        # would drop the row, so a new mapped code must be admitted here.
+        "relay_invalid_request",
+        "relay_model_ambiguous",
+        "relay_model_unavailable",
+        "relay_resource_close_failed",
+        "relay_service_closed",
+        "relay_event_after_terminal",
+        "relay_stream_ended_without_terminal",
+        "relay_catalog_has_no_available_chat_models",
+        "relay_access_environment_unavailable",
+        "relay_runaway_generation",
     }
 )
-_SESSION_SOURCES = {"client_declared", "trusted_executor"}
+_SESSION_SOURCES = {
+    "client_declared",
+    "client_declared_user",
+    "trusted_executor",
+}
 _LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 _SECRET_PREFIX = re.compile(
     r"(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|eyJ[A-Za-z0-9_-]*\.)", re.I

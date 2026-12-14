@@ -55,6 +55,7 @@ class RelaySecurityAudit:
                     "model_proposal": "relay_native",
                     "model_output": "relay_native",
                     "relay_decision": "relay",
+                    "generation": "relay_inference",
                     "executor_dispatch": None,
                     "executor_outcome": None,
                     "network_connection": None,
@@ -76,10 +77,27 @@ class AuditContext:
     correlation_id: str | None = None
     model: str | None = None
     runtime: str | None = None
+    session_source: str | None = None
     _approved: dict = field(default_factory=dict, init=False)
 
     def route(self, model, runtime):
         self.model, self.runtime = audit_model_label(model), audit_label(runtime)
+
+    def generation(self, outcome, *, reason=None):
+        """Record one content-free observation for one chat generation.
+
+        The row reuses the phase, outcome, reason, session, model and runtime
+        columns that already exist: no new column, no schema version change and
+        no migration. ``reason`` carries the completion class when the attempt
+        reached a terminal, and the error code when it did not, so an anomalous
+        termination stays distinguishable after a restart.
+        """
+        self.record(
+            "generation",
+            audit_label(outcome) or "failed",
+            source="relay_inference",
+            reason=audit_label(reason),
+        )
 
     def record(self, phase, outcome, *, source, **fields):
         for key in ("tool_call_id", "tool_name"):
@@ -104,7 +122,10 @@ class AuditContext:
             request_id=self.request_id,
             correlation_id=self.correlation_id or self.request_id,
             session_id=self.session_id,
-            session_source="client_declared" if self.session_id else None,
+            # The source names which declared value was used. A caller that only
+            # supplies a session keeps the existing declared label.
+            session_source=self.session_source
+            or ("client_declared" if self.session_id else None),
             model=self.model,
             runtime=self.runtime,
             phase=phase,

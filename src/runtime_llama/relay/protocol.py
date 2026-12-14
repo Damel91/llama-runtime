@@ -103,6 +103,10 @@ class ChatRequest:
     options: dict
     num_predict: int | None = None
     audit_context: object | None = None
+    # The client's own declared session label from the OpenAI-compatible body.
+    # It is an observation for audit correlation only: the value still travels to
+    # the runtime inside ``options`` exactly as before.
+    declared_session: str | None = None
 
 
 def parse_chat(body) -> ChatRequest:
@@ -151,7 +155,15 @@ def parse_chat(body) -> ChatRequest:
             "max_completion_tokens",
         }
     }
-    return ChatRequest(model, messages, stream, include_usage, options, budget)
+    return ChatRequest(
+        model,
+        messages,
+        stream,
+        include_usage,
+        options,
+        budget,
+        declared_session=body.get("user"),
+    )
 
 
 @dataclass(frozen=True)

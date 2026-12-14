@@ -1583,11 +1583,17 @@ def test_security_audit_distinguishes_policy_and_forwarding_across_restart(
             ("relay_decision", "blocked", "blocked-call"),
             ("model_proposal", "proposed", "accepted-call"),
             ("relay_decision", "approved", "accepted-call"),
+            ("generation", "completed", None),
             ("relay_decision", "forwarded", "accepted-call"),
         ]
         assert rows[1]["reason"] == "tool_arguments_schema_mismatch"
         assert rows[3]["verified_scope"] == "declared_tool_schema"
-        assert rows[4]["source"] == "relay_transport"
+        # The generation row carries the completion class and the declared
+        # session, so a later reader can reconstruct what was delivered.
+        assert rows[4]["reason"] == "valid_tool_call"
+        assert rows[4]["session_id"] == "session-fixture"
+        assert rows[4]["session_source"] == "client_declared"
+        assert rows[5]["source"] == "relay_transport"
         assert len({row["request_id"] for row in rows}) == 1
         assert {row["correlation_id"] for row in rows} == {"correlation-fixture"}
         assert {row["session_source"] for row in rows} == {"client_declared"}

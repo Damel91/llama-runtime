@@ -67,6 +67,24 @@ def _tool_ids(calls):
     ]
 
 
+def _declared_session(request, parsed):
+    """Return the session the client declared, with the source that carried it.
+
+    Only declared values are correlated: the audit header is the explicit audit
+    channel and outranks the body's session field. A value the existing label
+    validator rejects stays absent rather than becoming a shortened or hashed
+    stand-in, and nothing here derives an identity from client address, user
+    agent or any other transport metadata.
+    """
+    declared = declared_id(request.headers.get("X-Relay-Audit-Session"))
+    if declared is not None:
+        return declared, "client_declared"
+    declared = declared_id(parsed.declared_session)
+    if declared is not None:
+        return declared, "client_declared_user"
+    return None, None
+
+
 class _SafeErrors:
     """Map failures before Starlette's generic error handler re-raises to logs.
 
@@ -362,10 +380,12 @@ def create_app(config_path=None, initial_config=None, service=None):
         inference_access(request)
         parsed = parse_chat(await body(request))
         request_id, created = uuid4().hex, int(time.time())
+        session_id, session_source = _declared_session(request, parsed)
         context = AuditContext(
             audit,
             request_id,
-            session_id=declared_id(request.headers.get("X-Relay-Audit-Session")),
+            session_id=session_id,
+            session_source=session_source,
             correlation_id=declared_id(
                 request.headers.get("X-Relay-Audit-Correlation")
             ),

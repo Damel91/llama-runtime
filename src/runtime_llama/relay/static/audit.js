@@ -10,6 +10,7 @@ const auditPhases = {
   model_proposal: "Model proposal",
   model_output: "Model output",
   relay_decision: "Relay decision",
+  generation: "Generation",
   executor_dispatch: "Executor dispatch",
   executor_outcome: "Executor outcome",
   network_connection: "Outbound connection",
@@ -18,6 +19,7 @@ const auditSources = {
   relay_native: "Native runtime",
   relay: "Relay",
   relay_policy: "Relay policy",
+  relay_inference: "Relay inference",
   relay_transport: "Relay transport",
   executor: "Executor",
   network_monitor: "Network monitor",
@@ -61,7 +63,7 @@ function auditEventCard(event) {
   const facts = node("dl", "detail-grid");
   const host = event.destination_host;
   const destination = host && (event.destination_port ? `${host.includes(":") ? `[${host}]` : host}:${event.destination_port}` : host);
-  const sessionSource = {client_declared: "Declared by client", trusted_executor: "Trusted executor"};
+  const sessionSource = {client_declared: "Declared by client", client_declared_user: "Declared in request body", trusted_executor: "Trusted executor"};
   for (const [label, value] of [
     ["Source", auditSources[event.source] || event.source], ["Runtime", event.runtime], ["Reason", event.reason],
     ["Event ID", event.id], ["Request ID", event.request_id], ["Correlation ID", event.correlation_id],

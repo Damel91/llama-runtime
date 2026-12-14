@@ -30,6 +30,7 @@ _SUMMARY_FIELDS = frozenset(
         "selected_model",
         "terminal_reason",
         "error_code",
+        "integrity",
         "corrections_used",
         "reasons",
         "tool_recovery_attempts",
