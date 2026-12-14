@@ -29,11 +29,13 @@ from runtime_llama.errors import (
 from runtime_llama.runaway import RunawayDetector
 from runtime_llama.usage import (
     LLMCallResult,
+    LLMGenerationIntegrity,
     LLMStreamEvent,
     LLMServerTimings,
     LLMTransportAttempt,
     LLMUsageStats,
 )
+from runtime_llama.generation_integrity import GenerationAttemptObservation
 from runtime_llama.embedding_preparation import PreparedEmbeddingInput
 from runtime_llama.embedding_stream import EmbeddingWindowStream
 from runtime_llama.logging import get_logger
@@ -183,6 +185,10 @@ class _StreamAccumulator:
         self._reasoning_parts: List[str] = []
         self._collect_reasoning = collect_reasoning
         self._reasoning_chars = 0
+        self._received_content_chars = 0
+        self._received_reasoning_chars = 0
+        self._received_content_events = 0
+        self._received_reasoning_events = 0
         self._usage: Optional[LLMUsageStats] = None
         self._transport = None
         self._server_timings: Optional[LLMServerTimings] = None
@@ -207,6 +213,15 @@ class _StreamAccumulator:
 
         if kind in {"content", "reasoning"}:
             text = str(event.text or "")
+            # Count what the transport delivered before any guard can reject or
+            # trim it: the integrity observation describes the attempt, not the
+            # projection the caller happened to keep.
+            if kind == "reasoning":
+                self._received_reasoning_chars += len(text)
+                self._received_reasoning_events += 1
+            else:
+                self._received_content_chars += len(text)
+                self._received_content_events += 1
             # Capture the received delta before runaway rejection, without
             # projecting rejected content into the visible response.
             if kind == "reasoning":
@@ -220,7 +235,21 @@ class _StreamAccumulator:
                 projected = list(self._stripper.feed(text))
             diagnostics = self._detector.observe(kind, text)
             if diagnostics is not None:
-                raise LLMRunawayError(diagnostics=diagnostics.to_dict())
+                error = LLMRunawayError(diagnostics=diagnostics.to_dict())
+                # The repetition detector is the producer of this class. Its
+                # path ends in a typed failure rather than a result, so the
+                # class travels on the error, exactly as cancellation, timeout
+                # and an interrupted transport do.
+                error.integrity = LLMGenerationIntegrity.from_observation(
+                    GenerationAttemptObservation(
+                        content_characters=self._received_content_chars,
+                        reasoning_characters=self._received_reasoning_chars,
+                        content_event_count=self._received_content_events,
+                        reasoning_event_count=self._received_reasoning_events,
+                        runaway_detected=True,
+                    )
+                )
+                raise error
             if kind == "reasoning":
                 if text:
                     self._reasoning_chars += len(text)

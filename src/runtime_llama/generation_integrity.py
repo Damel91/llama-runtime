@@ -202,32 +202,37 @@ def classify_generation_integrity(
 
     1.  A caller-visible cancellation or timeout is the caller's outcome and
         outranks anything the provider reported.
-    2.  Without a terminal, an interrupted transport is reported and any other
-        observation stays unknown.
-    3.  A provider terminal that reports filtering or an exhausted output budget
+    2.  A provider terminal that reports filtering or an exhausted output budget
         is native evidence and decides the class by itself.
-    4.  Otherwise the repetition detector, the validated tool proposals and the
-        visible channel shape decide.
+    3.  The repetition detector reports a non-converging answer whether or not
+        the provider reached a terminal, because its evidence is the delivered
+        channel shape rather than the terminal.
+    4.  Without a terminal, an interrupted transport is reported and any other
+        observation stays unknown.
+    5.  Otherwise the validated tool proposals and the visible channel shape
+        decide.
     """
     if observation.cancelled:
         return _library(GenerationIntegrity.CANCELLED)
     if observation.timed_out:
         return _library(GenerationIntegrity.TIMEOUT)
+
+    finish = observation.native_finish_reason or ""
+    if observation.terminal_event_seen and finish in _FILTER_TERMINALS:
+        return GenerationIntegrityJudgement(
+            GenerationIntegrity.CONTENT_FILTER, ObservationProvenance.NATIVE
+        )
+    if observation.terminal_event_seen and finish in _LENGTH_TERMINALS:
+        return GenerationIntegrityJudgement(
+            GenerationIntegrity.OUTPUT_BUDGET_EXHAUSTED, ObservationProvenance.NATIVE
+        )
+    if observation.runaway_detected:
+        return _library(GenerationIntegrity.RUNAWAY_REPETITION)
     if not observation.terminal_event_seen:
         if observation.transport_interrupted:
             return _library(GenerationIntegrity.TRANSPORT_INTERRUPTED)
         return GenerationIntegrityJudgement(
             GenerationIntegrity.UNKNOWN, ObservationProvenance.UNKNOWN
-        )
-
-    finish = observation.native_finish_reason or ""
-    if finish in _FILTER_TERMINALS:
-        return GenerationIntegrityJudgement(
-            GenerationIntegrity.CONTENT_FILTER, ObservationProvenance.NATIVE
-        )
-    if finish in _LENGTH_TERMINALS:
-        return GenerationIntegrityJudgement(
-            GenerationIntegrity.OUTPUT_BUDGET_EXHAUSTED, ObservationProvenance.NATIVE
         )
     if finish not in _NORMAL_TERMINALS:
         # An unrecognised terminal is a typed transport failure elsewhere. It
@@ -236,8 +241,6 @@ def classify_generation_integrity(
             GenerationIntegrity.UNKNOWN, ObservationProvenance.UNKNOWN
         )
 
-    if observation.runaway_detected:
-        return _library(GenerationIntegrity.RUNAWAY_REPETITION)
     if observation.produced_tool_proposals:
         if observation.valid_tool_proposal_count == 0:
             return _library(GenerationIntegrity.INVALID_TOOL_PROPOSAL)

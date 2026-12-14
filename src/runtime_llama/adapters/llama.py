@@ -1358,6 +1358,9 @@ class LlamaCppAdapter(LLMAdapter):
                         )
                         if diagnostic is not None:
                             failure.thinking_diagnostic = diagnostic
+                        failure.integrity = (
+                            terminal.integrity if terminal is not None else None
+                        )
                         raise failure from error
                     raise
 
@@ -1470,6 +1473,13 @@ class LlamaCppAdapter(LLMAdapter):
                     )
                     if diagnostic is not None:
                         error.thinking_diagnostic = diagnostic
+                    # The recovery outcome keeps its own shape. The integrity
+                    # class of the attempt that produced it is attached next to
+                    # it, so a caller can see what the generation delivered
+                    # without the error being reinterpreted as a completion.
+                    error.integrity = (
+                        terminal.integrity if terminal is not None else None
+                    )
                     raise error
                 check_cancelled()
                 if published_chunks:

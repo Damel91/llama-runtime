@@ -40,6 +40,7 @@ from runtime_llama.adapters.llama import LlamaCppAdapter
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMRunawayError,
     LLMTimeoutError,
     LLMToolRecoveryError,
 )
@@ -253,15 +254,36 @@ def test_calling_path_outcomes_report_their_class(error, expected):
     assert client.calls == 1
 
 
-def test_runaway_class_requires_the_repetition_detector():
-    """The repetition class is produced by the existing detector, not the wire.
+def test_runaway_class_arrives_on_the_repetition_failure(integrity_server):
+    """The runtime ends a runaway stream normally, so the detector decides.
 
-    The runtime ends a runaway stream normally, so no terminal distinguishes it.
-    ``RunawayDetector`` is the component that reports repetition, and its path
-    ends in ``LLMRunawayError`` rather than in a result, so this packet wires
-    the class at the classifier boundary and leaves the end-to-end projection
-    as a declared open point.
+    The provider reports a plain stop here, which is exactly why the terminal
+    alone cannot classify this shape. ``RunawayDetector`` is the producer of the
+    signal, and its path ends in ``LLMRunawayError`` rather than in a result, so
+    the class travels on that failure the same way cancellation does.
     """
+    frames = [role_frame()]
+    frames += [text_frame(" alpha alpha alpha") for _ in range(40)]
+    frames += [terminal("stop"), usage_frame()]
+    body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
+    endpoint, state = integrity_server(body)
+    adapter = _adapter(endpoint)
+    try:
+        with pytest.raises(LLMRunawayError) as caught:
+            adapter.generate_with_metadata("synthesize one completion")
+    finally:
+        adapter.close()
+
+    assert (
+        caught.value.integrity.classification == GenerationIntegrity.RUNAWAY_REPETITION
+    )
+    assert caught.value.integrity.content_characters > 0
+    assert caught.value.integrity.usable is False
+    assert caught.value.integrity.terminal_event_seen is False
+    assert len(state["posts"]) == 1
+
+
+def test_runaway_class_is_decided_by_the_detector_not_by_text():
     repeated = GenerationAttemptObservation(
         native_finish_reason="stop",
         terminal_event_seen=True,
@@ -275,12 +297,23 @@ def test_runaway_class_requires_the_repetition_detector():
         content_characters=456,
         content_event_count=24,
     )
+    budgeted = GenerationAttemptObservation(
+        native_finish_reason="length",
+        terminal_event_seen=True,
+        content_characters=456,
+        runaway_detected=True,
+    )
 
     assert classify_generation_integrity(repeated).classification is (
         GenerationIntegrity.RUNAWAY_REPETITION
     )
     assert classify_generation_integrity(quiet).classification is (
         GenerationIntegrity.FINAL_CONTENT
+    )
+    # Native budget evidence still outranks the detector: the provider said the
+    # output ran out, and that is the stronger statement about the attempt.
+    assert classify_generation_integrity(budgeted).classification is (
+        GenerationIntegrity.OUTPUT_BUDGET_EXHAUSTED
     )
 
 
@@ -344,7 +377,7 @@ def test_published_content_is_never_classified_reasoning_only(integrity_server, 
     finally:
         adapter.close()
 
-    assert result.integrity.classification is not GenerationIntegrity.REASONING_ONLY
+    assert result.integrity.classification != GenerationIntegrity.REASONING_ONLY
     assert result.integrity.classification == case["expected_class"]
 
 
@@ -529,8 +562,9 @@ def test_declared_tool_policy_recovery_behavior_is_unchanged(integrity_server):
     """The inherited recovery contract still owns a truncated proposal.
 
     This is the no-behavior-change evidence: declaring tools keeps producing the
-    existing typed recovery failure. The integrity class is not attached to that
-    error in this packet; corrective recovery is a separate milestone.
+    existing typed recovery failure with the same budget and reasons. The class
+    of the attempt that produced it is attached next to that failure without
+    reinterpreting it as a completion.
     """
     case = CASES_BY_NAME["invalid_tool_proposal"]
     endpoint, state = integrity_server(sse_body(case))
@@ -547,6 +581,9 @@ def test_declared_tool_policy_recovery_behavior_is_unchanged(integrity_server):
     assert report.attempts[0].outcome == "rejected"
     assert "invalid_tool_arguments_json" in report.attempts[0].reasons
     assert report.max_corrections == 3
+    assert caught.value.integrity.classification == (
+        GenerationIntegrity.INVALID_TOOL_PROPOSAL
+    )
     # The existing budget still runs to exhaustion: initial attempt plus the
     # three corrections the shared ceiling allows.
     assert len(state["posts"]) == report.max_corrections + 1
