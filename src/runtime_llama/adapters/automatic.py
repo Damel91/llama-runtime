@@ -278,6 +278,7 @@ class AutoRuntimeAdapter(LlamaCppAdapter):
         request_options: Optional[Mapping[str, Any]] = None,
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
+        integrity_recovery: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         yield from self._iter_selected_events(
             messages,
@@ -290,6 +291,11 @@ class AutoRuntimeAdapter(LlamaCppAdapter):
             invocation_projection=True,
             thinking_diagnostics=thinking_diagnostics,
             thinking_sink=thinking_sink,
+            **(
+                {"integrity_recovery": integrity_recovery}
+                if integrity_recovery is not None
+                else {}
+            ),
         )
 
     def _iter_selected_events(
@@ -305,8 +311,13 @@ class AutoRuntimeAdapter(LlamaCppAdapter):
         invocation_projection: bool = False,
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
+        integrity_recovery: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         idle = self._stream_idle(timeout)
+        if integrity_recovery is not None and not invocation_projection:
+            # The raw seam forwards one request and owns no attempt
+            # coordination, so a corrective re-issue cannot be governed there.
+            raise ValueError("integrity_recovery_requires_coordinated_chat_transport")
         self._raise_if_cancelled(cancellation_probe, timeout=idle)
         operation = self._begin(cancellation_probe)
         cancel = self._cancel(operation, cancellation_probe)
@@ -380,6 +391,11 @@ class AutoRuntimeAdapter(LlamaCppAdapter):
                     {
                         "thinking_diagnostics": thinking_diagnostics,
                         "thinking_sink": thinking_sink,
+                        **(
+                            {"integrity_recovery": integrity_recovery}
+                            if integrity_recovery is not None
+                            else {}
+                        ),
                     }
                     if invocation_projection
                     else {}

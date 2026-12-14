@@ -3,6 +3,8 @@ from copy import deepcopy
 import re
 import tempfile
 
+from runtime_llama.generation_integrity import GenerationIntegrity
+from runtime_llama.integrity_recovery import INTEGRITY_DENIAL_REASONS
 from runtime_llama.usage import LLMToolRecoveryReport, LLMTransportAttempt
 
 
@@ -101,6 +103,56 @@ class LLMToolRecoveryError(LLMBackendError):
     def to_dict(self) -> dict:
         return {
             "terminal_reason": self.terminal_reason,
+            "tool_recovery": self.tool_recovery.to_dict(),
+            "diagnostics": self.diagnostics.to_dict() if self.diagnostics else None,
+        }
+
+
+class LLMIntegrityRecoveryError(LLMBackendError):
+    """A chat generation delivered nothing usable and safe correction was refused.
+
+    The message is always one closed reason code and never generated text.
+    ``classification`` names the integrity class of the attempt that produced the
+    failure, ``recovery_reason`` names why a corrective re-issue is not safe in
+    this invocation, and ``tool_recovery`` is the shared attempt ledger, so the
+    caller sees every generation this external call spent. Nothing is published as
+    a success on this path and no compensatory fallback is attempted; a failure
+    changes neither the adapter nor a later invocation's budget.
+    """
+
+    terminal_reason = "integrity_recovery_denied"
+
+    def __init__(
+        self,
+        message: str = "integrity_recovery_denied",
+        *,
+        classification: str,
+        reason: str,
+        tool_recovery: LLMToolRecoveryReport,
+        diagnostics: LLMTransportAttempt | None = None,
+        content_already_streamed: bool = False,
+    ) -> None:
+        # Only a reason code belongs in automatic exception logging.
+        safe_message = (
+            message
+            if message in {"integrity_recovery_denied", "integrity_recovery_exhausted"}
+            else "integrity_recovery_denied"
+        )
+        super().__init__(safe_message, diagnostics=diagnostics)
+        self.classification = GenerationIntegrity(classification).value
+        if reason not in INTEGRITY_DENIAL_REASONS:
+            raise ValueError("integrity_recovery_reason_not_in_vocabulary")
+        self.recovery_reason = str(reason)
+        self.tool_recovery = tool_recovery
+        self.content_already_streamed = bool(content_already_streamed)
+        self.terminal_reason = safe_message
+
+    def to_dict(self) -> dict:
+        return {
+            "terminal_reason": self.terminal_reason,
+            "classification": self.classification,
+            "recovery_reason": self.recovery_reason,
+            "content_already_streamed": self.content_already_streamed,
             "tool_recovery": self.tool_recovery.to_dict(),
             "diagnostics": self.diagnostics.to_dict() if self.diagnostics else None,
         }

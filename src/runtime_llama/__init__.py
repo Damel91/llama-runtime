@@ -10,6 +10,14 @@ evidence for one attempt, :func:`classify_generation_integrity` derives a
 :class:`ObservationProvenance` records whether a native terminal or this
 library's structural classification produced the class. The taxonomy covers chat
 only; embedding paths keep their own recovery contract.
+
+An anomalous class stays observed unless the caller asks for more. Passing
+:class:`IntegrityRecoveryRequest` to a chat generation opts that one invocation
+into a corrective re-issue of the identical request, governed by
+:func:`evaluate_integrity_recovery` and spent from the one shared finite budget
+:class:`IntegrityCorrectionBudget` counts for the invocation. A refusal or an
+exhausted budget is the typed :class:`LLMIntegrityRecoveryError`, never a
+simulated success.
 """
 
 from runtime_llama.contracts import (
@@ -58,9 +66,17 @@ from runtime_llama.diagnostics import ThinkingDiagnostic, ThinkingDiagnosticsCon
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMIntegrityRecoveryError,
     LLMRunawayError,
     LLMTimeoutError,
     LLMToolRecoveryError,
+)
+from runtime_llama.integrity_recovery import (
+    MAX_INTEGRITY_CORRECTIONS,
+    IntegrityCorrectionBudget,
+    IntegrityRecoveryDecision,
+    IntegrityRecoveryRequest,
+    evaluate_integrity_recovery,
 )
 from runtime_llama.usage import (
     LLMCallResult,
@@ -174,6 +190,12 @@ __all__ = [
     "LLMRunawayError",
     "LLMTimeoutError",
     "LLMToolRecoveryError",
+    "LLMIntegrityRecoveryError",
+    "IntegrityRecoveryRequest",
+    "IntegrityRecoveryDecision",
+    "IntegrityCorrectionBudget",
+    "evaluate_integrity_recovery",
+    "MAX_INTEGRITY_CORRECTIONS",
     "LLMToolRecoveryAttempt",
     "LLMToolRecoveryReport",
     "LLMToolRecoveryRejection",

@@ -293,11 +293,18 @@ class LLMToolRecoveryReport:
     ``total_usage`` sums final snapshots only when that field was observed on
     every attempt. ``observed_usage`` is a lower-bound sum of known snapshots;
     ``unknown_usage_fields`` explicitly identifies incomplete coverage.
+
+    ``max_corrections`` is the finite correction ceiling this invocation was
+    given; the default is the library ceiling of three. Correcting an invalid
+    tool proposal and re-issuing an anomalous completion report into this one
+    ledger, so one external call never spends more than ``max_corrections``
+    corrections in total.
     """
 
     attempts: tuple[LLMToolRecoveryAttempt, ...] = ()
     exhausted: bool = False
     elapsed_ms: float = 0.0
+    max_corrections: int = 3
 
     def __post_init__(self) -> None:
         attempts = tuple(self.attempts)
@@ -309,9 +316,15 @@ class LLMToolRecoveryReport:
             )
         if type(self.exhausted) is not bool:
             raise ValueError("tool_recovery_exhausted_must_be_boolean")
+        if (
+            isinstance(self.max_corrections, bool)
+            or not isinstance(self.max_corrections, int)
+            or not 0 <= self.max_corrections <= 3
+        ):
+            raise ValueError("tool_recovery_max_corrections_must_be_between_0_and_3")
         if self.exhausted and (
             not attempts
-            or attempts[-1].index != 3
+            or attempts[-1].index != self.max_corrections
             or attempts[-1].outcome == "accepted"
         ):
             raise ValueError(
@@ -329,10 +342,6 @@ class LLMToolRecoveryReport:
     @property
     def corrections_used(self) -> int:
         return max(0, len(self.attempts) - 1)
-
-    @property
-    def max_corrections(self) -> int:
-        return 3
 
     @property
     def unknown_usage_fields(self) -> tuple[str, ...]:

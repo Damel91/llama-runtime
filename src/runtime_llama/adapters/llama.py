@@ -38,10 +38,17 @@ from runtime_llama.diagnostics import (
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMIntegrityRecoveryError,
     LLMRunawayError,
     LLMTimeoutError,
     LLMToolRecoveryError,
     sanitize_diagnostic,
+)
+from runtime_llama.integrity_recovery import (
+    MAX_INTEGRITY_CORRECTIONS,
+    IntegrityCorrectionBudget,
+    IntegrityRecoveryRequest,
+    evaluate_integrity_recovery,
 )
 from runtime_llama.usage import (
     LLMCallResult,
@@ -53,7 +60,10 @@ from runtime_llama.usage import (
     LLMToolRecoveryAttempt,
     LLMToolRecoveryReport,
 )
-from runtime_llama.generation_integrity import GenerationAttemptObservation
+from runtime_llama.generation_integrity import (
+    GenerationAttemptObservation,
+    GenerationIntegrity,
+)
 from runtime_llama.tool_recovery import ToolRecoveryPolicy, _ToolAuditAttempt
 
 
@@ -1051,6 +1061,7 @@ class LlamaCppAdapter(LLMAdapter):
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
         progressive_tool_text: bool = False,
+        integrity_recovery: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         idle = self._stream_idle(timeout)
         self._raise_if_cancelled(cancellation_probe, timeout=idle)
@@ -1061,8 +1072,9 @@ class LlamaCppAdapter(LLMAdapter):
             output_format=output_format,
             request_options=request_options,
         )
+        integrity_request = IntegrityRecoveryRequest.from_option(integrity_recovery)
         policy = ToolRecoveryPolicy.from_request(body)
-        if not policy.enabled:
+        if not policy.enabled and integrity_request is None:
             # Keep the legacy native seam observable to third-party adapters
             # and test transports when no tool recovery is applicable.
             audit = self._tool_audit_attempt(0)
@@ -1138,6 +1150,14 @@ class LlamaCppAdapter(LLMAdapter):
         # Everything below belongs to this external invocation, never the
         # adapter/session. New calls therefore start with a fresh budget.
         started = time.monotonic()
+        # One finite budget for the whole invocation. Correcting an invalid tool
+        # proposal and re-issuing an anomalous completion consume it together, so
+        # an opted-in caller can narrow the ceiling but never double it.
+        budget = IntegrityCorrectionBudget(
+            MAX_INTEGRITY_CORRECTIONS
+            if integrity_request is None
+            else integrity_request.max_corrections
+        )
         history = deepcopy(body["messages"])
         attempts: List[LLMToolRecoveryAttempt] = []
         staged: List[LLMStreamEvent] = []
@@ -1174,7 +1194,10 @@ class LlamaCppAdapter(LLMAdapter):
 
         def report(*, exhausted: bool = False) -> LLMToolRecoveryReport:
             return LLMToolRecoveryReport(
-                tuple(attempts), exhausted, (time.monotonic() - started) * 1000
+                tuple(attempts),
+                exhausted,
+                (time.monotonic() - started) * 1000,
+                budget.max_corrections,
             )
 
         def project_guarded(chunks, *, publish):
@@ -1240,8 +1263,54 @@ class LlamaCppAdapter(LLMAdapter):
                 ),
             )
 
+        def ask_integrity(observed: Optional[LLMGenerationIntegrity]):
+            """Ask the one shared policy about one attempt's observed class.
+
+            Only structural preconditions travel. An allowed decision means the
+            identical body goes out again on the same runtime: nothing here can
+            rewrite the caller's request, because a decision holds a class, a
+            reason code and two counters.
+            """
+            return evaluate_integrity_recovery(
+                (
+                    observed.classification
+                    if observed is not None
+                    else GenerationIntegrity.UNKNOWN.value
+                ),
+                requested=integrity_request,
+                published_content=bool(published_chunks),
+                server_tool_activity=native_mcp_active,
+                cancelled=native_cancelled(),
+                budget_remaining=budget.remaining,
+            )
+
+        def integrity_failure(
+            decision,
+            *,
+            exhausted: bool,
+            observed: Optional[LLMGenerationIntegrity],
+        ) -> LLMIntegrityRecoveryError:
+            """Refusal and exhaustion stay explicit; nothing simulates success.
+
+            The caller must have recorded the attempt in the shared ledger first,
+            because the report asserts the ceiling was reached when exhausted.
+            """
+            failure = LLMIntegrityRecoveryError(
+                "integrity_recovery_exhausted"
+                if exhausted
+                else "integrity_recovery_denied",
+                classification=decision.classification,
+                reason=decision.reason,
+                tool_recovery=report(exhausted=exhausted),
+                diagnostics=attempts[-1].transport if attempts else None,
+                content_already_streamed=bool(published_chunks),
+            )
+            failure.integrity = observed
+            return failure
+
+        index = 0
         try:
-            for index in range(4):
+            while True:
                 check_cancelled()
                 audit = self._tool_audit_attempt(index)
                 repairing_committed = bool(published_chunks)
@@ -1265,7 +1334,7 @@ class LlamaCppAdapter(LLMAdapter):
                     attempt_body,
                     idle=idle,
                     cancellation_probe=native_cancelled,
-                    tool_policy_enabled=True,
+                    tool_policy_enabled=policy.enabled,
                     **({"tool_audit": audit} if audit is not None else {}),
                 )
                 try:
@@ -1330,16 +1399,18 @@ class LlamaCppAdapter(LLMAdapter):
                             or isinstance(error, _StreamConnectionReset)
                         )
                     )
+                    can_repair = interrupted_repair and budget.try_consume()
                     error.tool_recovery = report(
-                        exhausted=interrupted_repair and index == 3
+                        exhausted=interrupted_repair and not can_repair
                     )
-                    if interrupted_repair and index < 3:
+                    if can_repair:
                         check_cancelled()
+                        index = budget.consumed
                         # The stream has been drained. Retry the same private
                         # history and discard all fragments from the lost attempt.
                         yield LLMStreamEvent(
                             kind="tool_recovery",
-                            data={"next_attempt": index + 1},
+                            data={"next_attempt": index},
                             tool_recovery=error.tool_recovery,
                         )
                         continue
@@ -1362,6 +1433,28 @@ class LlamaCppAdapter(LLMAdapter):
                             terminal.integrity if terminal is not None else None
                         )
                         raise failure from error
+                    if integrity_request is not None:
+                        # A transport-shaped failure that reached no terminal is
+                        # the one shape this policy may correct without any
+                        # feedback text: the identical body goes out again.
+                        observed = getattr(error, "integrity", None)
+                        recovery = ask_integrity(observed)
+                        if recovery.allowed and budget.try_consume():
+                            check_cancelled()
+                            index = budget.consumed
+                            # The lost attempt is discarded whole. Its reasoning,
+                            # text and proposals never reach the caller.
+                            staged.clear()
+                            yield LLMStreamEvent(
+                                kind="tool_recovery",
+                                data={"next_attempt": index},
+                                tool_recovery=report(),
+                            )
+                            continue
+                        if recovery.reason == "shared_correction_budget_exhausted":
+                            raise integrity_failure(
+                                recovery, exhausted=True, observed=observed
+                            ) from error
                     raise
 
                 check_cancelled()
@@ -1388,6 +1481,20 @@ class LlamaCppAdapter(LLMAdapter):
                     if audit is not None:
                         audit.decide("withheld", reason)
                     attempts.append(snapshot(index, reason, decision))
+                    if integrity_request is not None:
+                        # An opted-in caller asked for a usable completion or an
+                        # explicit failure. A withheld partial answer is neither,
+                        # and none of these classes is correctable: repairing an
+                        # exhausted output budget would mean changing the caller's
+                        # own bound, and repairing a filter would mean bypassing
+                        # it. Both are refused by name.
+                        observed = terminal.integrity if terminal is not None else None
+                        if observed is None or not observed.usable:
+                            raise integrity_failure(
+                                ask_integrity(observed),
+                                exhausted=False,
+                                observed=observed,
+                            )
                     current_report = report()
                     # Existing partial-text behavior remains, but no candidate
                     # tool fragment can escape an incomplete generation.
@@ -1426,6 +1533,37 @@ class LlamaCppAdapter(LLMAdapter):
                     return
 
                 if decision.accepted:
+                    if integrity_request is not None:
+                        observed = terminal.integrity if terminal is not None else None
+                        if observed is None or not observed.usable:
+                            recovery = ask_integrity(observed)
+                            if recovery.allowed and budget.try_consume():
+                                attempts.append(
+                                    snapshot(index, "integrity_anomalous", decision)
+                                )
+                                check_cancelled()
+                                index = budget.consumed
+                                # The discarded attempt is thrown away whole: no
+                                # reasoning, text or proposal of it is published,
+                                # and the next request is the identical body.
+                                staged.clear()
+                                yield LLMStreamEvent(
+                                    kind="tool_recovery",
+                                    data={"next_attempt": index},
+                                    tool_recovery=report(),
+                                )
+                                continue
+                            attempts.append(
+                                snapshot(index, "integrity_unusable", decision)
+                            )
+                            raise integrity_failure(
+                                recovery,
+                                exhausted=(
+                                    recovery.reason
+                                    == "shared_correction_budget_exhausted"
+                                ),
+                                observed=observed,
+                            )
                     if audit is not None:
                         if tool_markup:
                             audit.literal_markup()
@@ -1450,16 +1588,19 @@ class LlamaCppAdapter(LLMAdapter):
                 )
                 if audit is not None:
                     audit.decide("blocked", decision.reasons[0])
-                can_correct = decision.recoverable
+                recoverable = decision.recoverable
                 attempts.append(
                     snapshot(
                         index,
-                        "rejected" if can_correct else "unsafe",
+                        "rejected" if recoverable else "unsafe",
                         decision,
                         diagnostic,
                     )
                 )
-                exhausted = can_correct and index == 3
+                # An unsafe proposal never spends the shared budget: only a
+                # correction this invocation is allowed to attempt does.
+                can_correct = recoverable and budget.try_consume()
+                exhausted = recoverable and not can_correct
                 current_report = report(exhausted=exhausted)
                 if not can_correct or exhausted:
                     error = LLMToolRecoveryError(
@@ -1482,6 +1623,7 @@ class LlamaCppAdapter(LLMAdapter):
                     )
                     raise error
                 check_cancelled()
+                index = budget.consumed
                 if published_chunks:
                     # Each repair starts from the original conversation plus
                     # the exact text the client already saw, once.
@@ -1493,7 +1635,7 @@ class LlamaCppAdapter(LLMAdapter):
                 staged.clear()
                 yield LLMStreamEvent(
                     kind="tool_recovery",
-                    data={"next_attempt": index + 1},
+                    data={"next_attempt": index},
                     tool_recovery=current_report,
                 )
         except BaseException as error:
@@ -1566,6 +1708,7 @@ class LlamaCppAdapter(LLMAdapter):
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
         _progressive_tool_text: bool = False,
+        integrity_recovery: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
@@ -1580,6 +1723,11 @@ class LlamaCppAdapter(LLMAdapter):
             request_options=self._tool_options(request_options, tools, tool_choice),
             thinking_diagnostics=thinking_diagnostics,
             thinking_sink=thinking_sink,
+            **(
+                {"integrity_recovery": integrity_recovery}
+                if integrity_recovery is not None
+                else {}
+            ),
             **({"progressive_tool_text": True} if _progressive_tool_text else {}),
         )
         accumulator = _StreamAccumulator(

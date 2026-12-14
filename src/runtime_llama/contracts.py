@@ -384,6 +384,7 @@ class BaseLLMAdapter(ABC):
         request_options: Optional[Dict[str, Any]] = None,
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
+        integrity_recovery: Any = None,
     ) -> Iterator[str]:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
@@ -408,6 +409,11 @@ class BaseLLMAdapter(ABC):
                 cancellation_probe=cancellation_probe,
                 thinking_diagnostics=thinking_diagnostics,
                 thinking_sink=thinking_sink,
+                **(
+                    {"integrity_recovery": integrity_recovery}
+                    if integrity_recovery is not None
+                    else {}
+                ),
                 **(
                     {"request_options": request_options}
                     if request_options is not None
@@ -482,6 +488,7 @@ class BaseLLMAdapter(ABC):
         request_options: Optional[Dict[str, Any]] = None,
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
+        integrity_recovery: Any = None,
     ) -> LLMCallResult:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
@@ -506,6 +513,11 @@ class BaseLLMAdapter(ABC):
                 cancellation_probe=cancellation_probe,
                 thinking_diagnostics=thinking_diagnostics,
                 thinking_sink=thinking_sink,
+                **(
+                    {"integrity_recovery": integrity_recovery}
+                    if integrity_recovery is not None
+                    else {}
+                ),
                 **(
                     {"request_options": request_options}
                     if request_options is not None
@@ -731,9 +743,16 @@ class BaseLLMAdapter(ABC):
         request_options: Optional[Dict[str, Any]] = None,
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
+        integrity_recovery: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         """Invocation projection seam; legacy adapters retain raw forwarding."""
         del thinking_diagnostics, thinking_sink
+        if integrity_recovery is not None:
+            # This seam forwards one raw request and owns no attempt
+            # coordination, so a corrective re-issue cannot be governed here.
+            # Declining is the only honest answer: an opt-in that quietly did
+            # nothing would report a guarantee it never made.
+            raise ValueError("integrity_recovery_requires_coordinated_chat_transport")
         yield from self._iter_stream_events_with_ctx(
             messages,
             num_ctx=num_ctx,
