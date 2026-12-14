@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import json
 import os
 import math
 import time
@@ -44,6 +45,7 @@ from runtime_llama.errors import (
 )
 from runtime_llama.usage import (
     LLMCallResult,
+    LLMGenerationIntegrity,
     LLMStreamEvent,
     LLMServerTimings,
     LLMTransportAttempt,
@@ -51,6 +53,7 @@ from runtime_llama.usage import (
     LLMToolRecoveryAttempt,
     LLMToolRecoveryReport,
 )
+from runtime_llama.generation_integrity import GenerationAttemptObservation
 from runtime_llama.tool_recovery import ToolRecoveryPolicy, _ToolAuditAttempt
 
 
@@ -134,6 +137,37 @@ class _NativeChatStreamError(LLMBackendError):
     def __init__(self, reason: str) -> None:
         super().__init__("llama_server_error")
         self.terminal_reason = reason
+
+
+#: Transport outcomes that mean the stream stopped before the provider reported
+#: a terminal. They are the only failures the integrity taxonomy reports as an
+#: interrupted transport; a protocol violation stays a typed failure instead of
+#: being relabelled as an interrupted completion.
+_INTERRUPTED_TRANSPORT_REASONS = frozenset({"early_eof", "connection_reset"})
+
+
+def _completed_tool_arguments_are_well_formed(call: Mapping[str, Any]) -> bool:
+    """Whether one completed proposal carries a JSON object as its arguments.
+
+    This is a well-formedness check on the tool-argument channel, not a test on
+    generated prose: it asks only whether the fragments assembled into a JSON
+    object, which is what the existing recovery policy treats as structural. A
+    truncated proposal fails here exactly as ``invalid_tool_arguments_json``
+    records it in ``ToolRecoveryPolicy``.
+    """
+    function = call.get("function")
+    arguments = function.get("arguments") if isinstance(function, Mapping) else None
+    if not isinstance(arguments, str):
+        return False
+
+    def invalid_constant(_value: str) -> None:
+        raise ValueError("nonfinite")
+
+    try:
+        value = json.loads(arguments, parse_constant=invalid_constant)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return isinstance(value, dict)
 
 
 class LlamaCppAdapter(LLMAdapter):
@@ -695,6 +729,10 @@ class LlamaCppAdapter(LLMAdapter):
         server_timings: Optional[LLMServerTimings] = None
         tool_calls: Dict[int, _ToolCallBuilder] = {}
         native_tool_diagnostics: Dict[str, Any] = {}
+        content_characters = 0
+        reasoning_characters = 0
+        content_event_count = 0
+        reasoning_event_count = 0
         stream = None
 
         def evidence(reason: str) -> LLMTransportAttempt:
@@ -707,6 +745,39 @@ class LlamaCppAdapter(LLMAdapter):
                 event_kinds=tuple(event_kinds),
                 role_id=sanitize_diagnostic(self.role_id, limit=80),
                 model=sanitize_diagnostic(self.model_name, limit=80),
+            )
+
+        def integrity(
+            reason: str,
+            *,
+            proposals: int = 0,
+            valid_proposals: int = 0,
+            terminal_seen: bool = True,
+            cancelled: bool = False,
+            timed_out: bool = False,
+            interrupted: bool = False,
+        ) -> LLMGenerationIntegrity:
+            """Project the structural channels of this attempt onto one class.
+
+            The observation carries counts and terminals only. Nothing here
+            reads the text the model produced, and no additional generation is
+            started because of the resulting class.
+            """
+            return LLMGenerationIntegrity.from_observation(
+                GenerationAttemptObservation(
+                    content_characters=content_characters,
+                    reasoning_characters=reasoning_characters,
+                    content_event_count=content_event_count,
+                    reasoning_event_count=reasoning_event_count,
+                    tool_proposal_count=proposals,
+                    valid_tool_proposal_count=valid_proposals,
+                    native_finish_reason=finish_reason,
+                    transport_terminal_reason=reason,
+                    terminal_event_seen=terminal_seen,
+                    cancelled=cancelled,
+                    timed_out=timed_out,
+                    transport_interrupted=interrupted,
+                )
             )
 
         try:
@@ -807,6 +878,12 @@ class LlamaCppAdapter(LLMAdapter):
                     if value:
                         if kind == "content" and response_parts is not None:
                             response_parts.append(value)
+                        if kind == "content":
+                            content_characters += len(value)
+                            content_event_count += 1
+                        else:
+                            reasoning_characters += len(value)
+                            reasoning_event_count += 1
                         yield LLMStreamEvent(kind=kind, text=value)
                 if "tool_calls" in delta:
                     self._merge_tool_deltas(tool_calls, delta["tool_calls"])
@@ -853,6 +930,15 @@ class LlamaCppAdapter(LLMAdapter):
                     **deepcopy(native_tool_diagnostics),
                 },
                 server_timings=server_timings,
+                integrity=integrity(
+                    terminal,
+                    proposals=len(calls),
+                    valid_proposals=sum(
+                        1
+                        for call in calls
+                        if _completed_tool_arguments_are_well_formed(call)
+                    ),
+                ),
             )
         except (LLMBackendError, LLMCancelledError, LLMTimeoutError) as exc:
             if exc.diagnostics is None:
@@ -865,6 +951,29 @@ class LlamaCppAdapter(LLMAdapter):
                 exc.diagnostics = evidence(reason)
             if finish_reason is not None:
                 exc.native_finish_reason = finish_reason
+            if not hasattr(exc, "integrity"):
+                # Only the three transport-shaped outcomes become a class here.
+                # A protocol violation stays a typed failure rather than being
+                # relabelled as an interrupted completion.
+                failure = str(
+                    getattr(exc.diagnostics, "terminal_reason", "")
+                    or exc.terminal_reason
+                )
+                cancelled = isinstance(exc, LLMCancelledError)
+                timed_out = isinstance(exc, LLMTimeoutError)
+                interrupted = (
+                    not cancelled
+                    and not timed_out
+                    and failure in _INTERRUPTED_TRANSPORT_REASONS
+                )
+                if cancelled or timed_out or interrupted:
+                    exc.integrity = integrity(
+                        failure,
+                        terminal_seen=finish_reason is not None,
+                        cancelled=cancelled,
+                        timed_out=timed_out,
+                        interrupted=interrupted,
+                    )
             raise
         finally:
             try:
@@ -1305,6 +1414,11 @@ class LlamaCppAdapter(LLMAdapter):
                             ),
                         },
                         tool_recovery=current_report,
+                        # The native attempt is the only evidence for this
+                        # projection. When the visible cap ended the stream
+                        # early there is no terminal to report, so the class
+                        # stays absent instead of inventing one.
+                        integrity=terminal.integrity if terminal is not None else None,
                     )
                     return
 
@@ -1539,6 +1653,7 @@ class LlamaCppAdapter(LLMAdapter):
                 server_timings=result.server_timings,
                 runtime_selection=result.runtime_selection,
                 tool_recovery=result.tool_recovery,
+                integrity=result.integrity,
             )
         except (
             LLMBackendError,

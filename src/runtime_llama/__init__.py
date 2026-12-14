@@ -1,4 +1,16 @@
-"""Functional contracts for externally managed inference runtimes."""
+"""Functional contracts for externally managed inference runtimes.
+
+Chat generations report a typed completion-integrity outcome in addition to
+their text and usage: :class:`GenerationIntegrity` names the eleven observable
+completion classes, :class:`GenerationAttemptObservation` carries the structural
+evidence for one attempt, :func:`classify_generation_integrity` derives a
+:class:`GenerationIntegrityJudgement` from it, and
+:class:`LLMGenerationIntegrity` is the additive field carried by
+:class:`LLMCallResult` and the terminal :class:`LLMStreamEvent`.
+:class:`ObservationProvenance` records whether a native terminal or this
+library's structural classification produced the class. The taxonomy covers chat
+only; embedding paths keep their own recovery contract.
+"""
 
 from runtime_llama.contracts import (
     BaseLLMAdapter,
@@ -57,9 +69,17 @@ from runtime_llama.usage import (
     LLMUsageStats,
     LLMServerTimings,
     RuntimeSelection,
+    LLMGenerationIntegrity,
     LLMToolRecoveryAttempt,
     LLMToolRecoveryReport,
     LLMToolRecoveryRejection,
+)
+from runtime_llama.generation_integrity import (
+    GenerationAttemptObservation,
+    GenerationIntegrity,
+    GenerationIntegrityJudgement,
+    ObservationProvenance,
+    classify_generation_integrity,
 )
 from runtime_llama.mcp import (
     MCPCallResult,
@@ -157,6 +177,12 @@ __all__ = [
     "LLMToolRecoveryAttempt",
     "LLMToolRecoveryReport",
     "LLMToolRecoveryRejection",
+    "LLMGenerationIntegrity",
+    "GenerationIntegrity",
+    "GenerationAttemptObservation",
+    "GenerationIntegrityJudgement",
+    "ObservationProvenance",
+    "classify_generation_integrity",
     "LLMCallResult",
     "LLMStreamEvent",
     "LLMTransportAttempt",

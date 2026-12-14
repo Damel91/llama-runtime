@@ -6,6 +6,12 @@ from typing import Any, Dict, Optional, Protocol
 from collections.abc import Mapping
 
 from runtime_llama.diagnostics import ThinkingDiagnostic
+from runtime_llama.generation_integrity import (
+    GenerationAttemptObservation,
+    GenerationIntegrity,
+    ObservationProvenance,
+    classify_generation_integrity,
+)
 
 
 class RuntimeSelection(Protocol):
@@ -392,6 +398,93 @@ class LLMToolRecoveryReport:
 
 
 @dataclass(frozen=True)
+class LLMGenerationIntegrity:
+    """Typed completion-integrity outcome for one chat generation.
+
+    The value carries the class, the provenance of the observation that produced
+    it and the structural counters behind it. No field can hold text produced by
+    the model: the class is derived from channel shape and terminals, and this
+    representation keeps only counts, flags and terminal identifiers.
+
+    An empty instance means the outcome is unknown. It never means success.
+    """
+
+    classification: str = GenerationIntegrity.UNKNOWN.value
+    provenance: str = ObservationProvenance.UNKNOWN.value
+    content_characters: int = 0
+    reasoning_characters: int = 0
+    tool_proposal_count: int = 0
+    valid_tool_proposal_count: int = 0
+    native_finish_reason: Optional[str] = None
+    transport_terminal_reason: Optional[str] = None
+    terminal_event_seen: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "classification", GenerationIntegrity(self.classification).value
+        )
+        object.__setattr__(
+            self, "provenance", ObservationProvenance(self.provenance).value
+        )
+        for name in (
+            "content_characters",
+            "reasoning_characters",
+            "tool_proposal_count",
+            "valid_tool_proposal_count",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name}_must_be_a_non_negative_integer")
+        if self.valid_tool_proposal_count > self.tool_proposal_count:
+            raise ValueError("valid_tool_proposal_count_exceeds_tool_proposal_count")
+        if not isinstance(self.terminal_event_seen, bool):
+            raise ValueError("terminal_event_seen_must_be_a_boolean")
+        for name in ("native_finish_reason", "transport_terminal_reason"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name}_must_be_a_string_or_none")
+
+    @classmethod
+    def from_observation(
+        cls, observation: GenerationAttemptObservation
+    ) -> "LLMGenerationIntegrity":
+        """Classify one structural observation into the public outcome type."""
+        judgement = classify_generation_integrity(observation)
+        return cls(
+            classification=judgement.classification.value,
+            provenance=judgement.provenance.value,
+            content_characters=observation.content_characters,
+            reasoning_characters=observation.reasoning_characters,
+            tool_proposal_count=observation.tool_proposal_count,
+            valid_tool_proposal_count=observation.valid_tool_proposal_count,
+            native_finish_reason=observation.native_finish_reason,
+            transport_terminal_reason=observation.transport_terminal_reason,
+            terminal_event_seen=observation.terminal_event_seen,
+        )
+
+    @property
+    def usable(self) -> bool:
+        """Whether the class describes a completion a caller can act on."""
+        return self.classification in {
+            GenerationIntegrity.FINAL_CONTENT.value,
+            GenerationIntegrity.VALID_TOOL_CALL.value,
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "classification": self.classification,
+            "provenance": self.provenance,
+            "content_characters": self.content_characters,
+            "reasoning_characters": self.reasoning_characters,
+            "tool_proposal_count": self.tool_proposal_count,
+            "valid_tool_proposal_count": self.valid_tool_proposal_count,
+            "native_finish_reason": self.native_finish_reason,
+            "transport_terminal_reason": self.transport_terminal_reason,
+            "terminal_event_seen": self.terminal_event_seen,
+        }
+
+
+@dataclass(frozen=True)
 class LLMStreamEvent:
     """Normalized event emitted by the HTTP LLM transport.
 
@@ -409,6 +502,7 @@ class LLMStreamEvent:
     server_timings: Optional[LLMServerTimings] = None
     runtime_selection: RuntimeSelection | None = None
     tool_recovery: LLMToolRecoveryReport | None = None
+    integrity: Optional[LLMGenerationIntegrity] = None
 
 
 @dataclass(frozen=True)
@@ -425,3 +519,4 @@ class LLMCallResult:
     server_timings: Optional[LLMServerTimings] = None
     runtime_selection: RuntimeSelection | None = None
     tool_recovery: LLMToolRecoveryReport | None = None
+    integrity: Optional[LLMGenerationIntegrity] = None

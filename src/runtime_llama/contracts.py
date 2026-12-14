@@ -190,6 +190,7 @@ class _StreamAccumulator:
         self._tool_calls: tuple[Dict[str, Any], ...] = ()
         self._runtime_selection = None
         self._tool_recovery = None
+        self._integrity = None
 
     def consume(self, event: LLMStreamEvent) -> Iterator[str]:
         kind = str(event.kind or "")
@@ -232,6 +233,8 @@ class _StreamAccumulator:
 
         if kind == "terminal":
             self._terminal_reason = str(event.terminal_reason or "completed")
+            if event.integrity is not None:
+                self._integrity = event.integrity
             if event.data and "tool_calls" in event.data:
                 from copy import deepcopy
 
@@ -320,6 +323,7 @@ class _StreamAccumulator:
             server_timings=self._server_timings,
             runtime_selection=self._runtime_selection,
             tool_recovery=self._tool_recovery,
+            integrity=self._integrity,
         )
 
 
@@ -516,6 +520,7 @@ class BaseLLMAdapter(ABC):
                 server_timings=result.server_timings,
                 runtime_selection=result.runtime_selection,
                 tool_recovery=result.tool_recovery,
+                integrity=result.integrity,
             )
         except (
             LLMBackendError,
