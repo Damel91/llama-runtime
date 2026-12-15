@@ -760,3 +760,59 @@ def test_the_probe_refuses_to_toggle_when_secrets_would_be_redacted(
     assert report["checks"]["section_absent_means_no_field"] == "passed"
     assert report["outcome"] == "passed_with_unobserved"
     assert "projection_present_when_enabled" in report["unobserved"]
+
+
+def test_the_probe_bootstraps_the_admin_session_without_a_token(tmp_path, monkeypatch):
+    """The session route is where the token comes from, so it cannot require it.
+
+    A stand-in relay cannot show this, which is why the live run is the check that
+    the probe's own transport is usable at all.
+    """
+    probe = _probe()
+    seen = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self, _limit):
+            return json.dumps({"admin_token": "t-42", "api_version": "v3"}).encode()
+
+    def fake_urlopen(request, timeout=None):
+        seen.append((request.full_url, dict(request.headers), timeout))
+        return Reply()
+
+    monkeypatch.setattr(probe.urllib.request, "urlopen", fake_urlopen)
+    relay = probe.Relay(_probe_args(tmp_path))
+    relay.session()
+
+    assert relay.token == "t-42"
+    assert seen == [("http://127.0.0.1:8088/api/admin/session", {}, 30.0)]
+
+    # A later administration call carries the token it just obtained.
+    config = {"revision": 1, "config": _config(), "secret_fields": []}
+
+    def fake_config(request, timeout=None):
+        seen.append((request.full_url, dict(request.headers), timeout))
+        return _JsonReply(config)
+
+    monkeypatch.setattr(probe.urllib.request, "urlopen", fake_config)
+    assert relay.config()["revision"] == 1
+    assert seen[1][1] == {"X-relay-admin-token": "t-42"}
+
+
+class _JsonReply:
+    def __init__(self, payload):
+        self._payload = json.dumps(payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self, _limit):
+        return self._payload

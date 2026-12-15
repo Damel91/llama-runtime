@@ -126,7 +126,7 @@ class Relay:
         self.token = None
         self.chat_requests = 0
 
-    def call(self, path, *, method="GET", body=None, admin=False):
+    def call(self, path, *, method="GET", body=None, admin=False, bootstrap=False):
         if not admin and method == "POST":
             self.chat_requests += 1
             require(
@@ -140,8 +140,10 @@ class Relay:
         )
         headers = {}
         if admin:
-            require(self.token, "admin_session_not_established")
-            headers[ADMIN_TOKEN_HEADER] = self.token
+            # The session route is how the token is obtained, so it cannot require it.
+            require(bootstrap or self.token, "admin_session_not_established")
+            if not bootstrap:
+                headers[ADMIN_TOKEN_HEADER] = self.token
         elif self.args.api_key_env:
             headers["Authorization"] = "Bearer " + os.environ[self.args.api_key_env]
         if body is not None:
@@ -167,7 +169,9 @@ class Relay:
             raise RuntimeError(f"relay_unreachable_{path}") from error
 
     def session(self):
-        self.token = self.call("/api/admin/session", admin=True)["admin_token"]
+        self.token = self.call("/api/admin/session", admin=True, bootstrap=True)[
+            "admin_token"
+        ]
 
     def config(self):
         return self.call("/api/admin/config", admin=True)
