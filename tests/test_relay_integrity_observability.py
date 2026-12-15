@@ -15,6 +15,7 @@ import pytest
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMIntegrityRecoveryError,
     LLMRunawayError,
     LLMTimeoutError,
     LLMToolRecoveryError,
@@ -456,6 +457,29 @@ def test_the_console_can_name_the_new_observation():
         assert label in activity_js
 
 
+def test_the_console_names_the_authorized_correction():
+    """A correction the operator paid for must be readable where they look.
+
+    The console labels are checked in the shipped file rather than in a copy, so
+    the assertion fails if the recovery facts stop being rendered from the summary
+    the relay already produces.
+    """
+    with client() as (api, _app):
+        activity_js = api.get("/static/activity.js").text
+
+    for label in (
+        "Completion class",
+        "Recovery requested",
+        "Recovery ceiling",
+        "Recovery reason",
+        "Corrections used",
+    ):
+        assert label in activity_js
+    # Both request surfaces name the decision: the request card and the summary
+    # grid that the recent-observation list uses.
+    assert activity_js.count("integrity_recovery") >= 2
+
+
 def test_every_reason_a_generation_row_can_carry_is_admitted(tmp_path):
     """A reason outside the store's vocabulary drops the row, so the vocabulary
     must cover every class and every error code this path can produce.
@@ -481,6 +505,27 @@ def test_every_reason_a_generation_row_can_carry_is_admitted(tmp_path):
         LLMToolRecoveryError("tool_recovery_exhausted", tool_recovery=report),
         LLMToolRecoveryError(
             "tool_recovery_exhausted",
+            tool_recovery=report,
+            content_already_streamed=True,
+        ),
+        # Every outcome an authorized integrity correction can end with: each one
+        # becomes the generation row's reason, so an unlisted code drops the row.
+        LLMIntegrityRecoveryError(
+            "integrity_recovery_exhausted",
+            classification="empty_completion",
+            reason="shared_correction_budget_exhausted",
+            tool_recovery=report,
+        ),
+        LLMIntegrityRecoveryError(
+            "integrity_recovery_denied",
+            classification="output_budget_exhausted",
+            reason="class_not_correctable",
+            tool_recovery=report,
+        ),
+        LLMIntegrityRecoveryError(
+            "integrity_recovery_denied",
+            classification="reasoning_only",
+            reason="content_already_published",
             tool_recovery=report,
             content_already_streamed=True,
         ),

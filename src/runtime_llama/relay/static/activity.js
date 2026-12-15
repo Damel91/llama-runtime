@@ -162,6 +162,15 @@ function telemetryRequestCard(summary) {
   } else if (summary.kind === "embedding") {
     values.push(["Input texts", formatNumber(summary.embedding_inputs)], ["Output vectors", formatNumber(summary.embedding_outputs)]);
   }
+  if (summary.integrity?.classification) values.push(["Completion class", summary.integrity.classification]);
+  if (summary.integrity_recovery) {
+    // The one decision the relay took for this generation, in the library's own
+    // counters: what was asked, what it was allowed to spend, and why it stopped.
+    values.push(["Recovery requested", unknown(summary.integrity_recovery.requested)]);
+    values.push(["Recovery ceiling", formatNumber(summary.integrity_recovery.max_corrections)]);
+    values.push(["Corrections spent", formatNumber(summary.integrity_recovery.corrections_used)]);
+    if (summary.integrity_recovery.reason) values.push(["Recovery reason", summary.integrity_recovery.reason]);
+  }
   if (summary.terminal_reason) values.push(["Terminal reason", summary.terminal_reason]);
   if (summary.error_code) values.push(["Error code", summary.error_code]);
   if (summary.reasons?.length) values.push(["Recovery reasons", [...new Set(summary.reasons)].join(", ")]);
