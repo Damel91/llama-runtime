@@ -32,6 +32,8 @@ _SUMMARY_FIELDS = frozenset(
         "error_code",
         "integrity",
         "corrections_used",
+        "max_corrections",
+        "integrity_recovery",
         "reasons",
         "tool_recovery_attempts",
         "usage",

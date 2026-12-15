@@ -38,9 +38,12 @@ _CONFIG_FIELDS = frozenset(
         "model_overrides",
         "tailnet",
         "telemetry",
+        "chat_recovery",
     }
 )
 TELEMETRY_SETTING_FIELDS = frozenset({"retained_observations", "retained_max_age_sec"})
+CHAT_RECOVERY_FIELDS = frozenset({"enabled", "max_corrections"})
+CHAT_RECOVERY_MAX_CORRECTIONS = 3
 LLM_SETTING_FIELDS = frozenset(
     {
         "temperature",
@@ -128,6 +131,9 @@ def default_config() -> dict[str, Any]:
         "model_overrides": {},
         "tailnet": None,
         "telemetry": {"retained_observations": 128, "retained_max_age_sec": None},
+        # Corrective recovery is a relay-side decision, off until the operator
+        # asks for it: an absent section is exactly today's behaviour.
+        "chat_recovery": {"enabled": False, "max_corrections": 1},
     }
 
 
@@ -185,6 +191,27 @@ def _llm_settings(value: Any) -> dict:
     except (ValueError, TypeError, KeyError, OverflowError):
         raise RelayConfigError("relay_llm_settings_invalid") from None
     return value
+
+
+def _chat_recovery_settings(value: Any) -> dict:
+    """Validate the one explicit relay-side recovery knob, off by default.
+
+    The library accepts the opt-in per invocation, so this section cannot travel
+    through the adapter profile: it is a relay decision, and only the exact shape
+    ``{"enabled": bool, "max_corrections": int}`` is a decision. A naked boolean is
+    refused because it states no finite budget.
+    """
+    value = _object(value, "relay_chat_recovery_must_be_object")
+    if set(value) - CHAT_RECOVERY_FIELDS:
+        raise RelayConfigError("relay_chat_recovery_fields_invalid")
+    if set(value) != CHAT_RECOVERY_FIELDS:
+        raise RelayConfigError("relay_chat_recovery_fields_incomplete")
+    if not isinstance(value["enabled"], bool):
+        raise RelayConfigError("relay_chat_recovery_enabled_invalid")
+    limit = value["max_corrections"]
+    if type(limit) is not int or not 1 <= limit <= CHAT_RECOVERY_MAX_CORRECTIONS:
+        raise RelayConfigError("relay_chat_recovery_max_corrections_invalid")
+    return dict(value)
 
 
 def _embedding_settings(value: Any) -> dict:
@@ -344,6 +371,10 @@ def validate_config(value: Mapping, *, previous: Mapping | None = None) -> dict:
     config["telemetry"] = _telemetry_settings(
         {**default_config()["telemetry"], **telemetry}
     )
+    if "chat_recovery" in config:
+        config["chat_recovery"] = _chat_recovery_settings(config["chat_recovery"])
+    else:
+        config["chat_recovery"] = default_config()["chat_recovery"]
     return config
 
 
@@ -412,6 +443,14 @@ class RelayConfigSnapshot:
             **config[kind + "_defaults"],
             **config["model_overrides"].get(model, {}).get(kind, {}),
         }
+
+    def chat_recovery(self) -> dict:
+        """The one relay-side recovery decision, identical for every model route.
+
+        A new configuration revision is what changes it, so the value is read per
+        invocation from the snapshot that invocation already holds.
+        """
+        return dict(self._data["chat_recovery"])
 
 
 class RelayConfigStore:

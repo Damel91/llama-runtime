@@ -43,6 +43,7 @@ function requestCard(summary, active) {
     ["Status", summary.status], ["Started", formatDate(summary.started_at)], ["Runtime", summary.backend], ["Connection", summary.endpoint],
     ["Configuration", summary.generation], ["Client elapsed", formatMs(summary.elapsed_ms)], ["Corrections used", summary.corrections_used], ["Terminal reason", summary.terminal_reason],
     ["Completion class", summary.integrity?.classification], ["Class provenance", summary.integrity?.provenance], ["Native finish reason", summary.integrity?.native_finish_reason],
+    ["Recovery requested", summary.integrity_recovery?.requested], ["Recovery ceiling", summary.integrity_recovery?.max_corrections], ["Recovery reason", summary.integrity_recovery?.reason],
     ["Accepted tokens", formatNumber(summary.usage?.total_tokens)], ["Observed attempt tokens", formatNumber(summary.observed_usage?.total_tokens)], ["All-attempt tokens", formatNumber(summary.total_usage?.total_tokens)], ["Coordinator wall time", formatMs(summary.coordinator_elapsed_ms)],
   ]) detailPair(grid, label, unknown(value));
   card.append(grid);

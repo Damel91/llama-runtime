@@ -164,6 +164,45 @@ downloads the same filtered retained records in JSONL. Both use the existing
 admin session. There is currently no public ingestion interface for executor or
 network observations.
 
+## Authorized integrity recovery
+
+A chat completion that ends structurally anomalous — no visible content, only
+reasoning, an interrupted transport, a timeout, or runaway repetition — normally
+reaches the caller as its own typed outcome. The optional `chat_recovery` section
+authorizes **one** corrective re-issue of the identical request inside the same
+invocation:
+
+```json
+{
+  "config": {
+    "chat_recovery": { "enabled": true, "max_corrections": 1 }
+  },
+  "revision": 4
+}
+```
+
+The section is absent or `enabled: false` by default, which is exactly the
+behavior without it: one native call per invocation and no new option. When
+enabled, `max_corrections` is a whole count from 1 to 3 and is shared by every
+correction in that invocation, including tool-proposal correction. A bare boolean
+is refused: a decision that names no finite ceiling is not a budget. Only these
+classes are eligible; a length cap, a content filter, a cancellation and an
+invalid tool proposal are never corrected by this path.
+
+Because the caller asked for a complete answer, a generation the library withholds
+becomes a typed error rather than the partial terminal: the console and
+`GET /api/admin/audit` then carry
+`relay_integrity_recovery_exhausted`,
+`relay_integrity_recovery_refused` or
+`relay_integrity_content_already_published` with the observed class. Switching the
+section off restores the previous outcome for the same shape with no code change.
+The correction re-issues the same body to the same selected route: it never
+contacts a second endpoint, never re-executes a tool, never republishes text that
+was already sent, and never reports success when the budget runs out. Chat only:
+embedding requests never carry this option. A new configuration revision changes
+the next invocation, and the live behavior on the operator's own runtime is
+qualified separately from the deterministic tests.
+
 ## Console access
 
 The console uses its own local administration session. A relay inference key

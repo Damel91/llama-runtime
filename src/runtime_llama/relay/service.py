@@ -18,8 +18,10 @@ from runtime_llama.embedding_halving import EmbeddingChunkSplitRequiredError
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMIntegrityRecoveryError,
     LLMToolRecoveryError,
 )
+from runtime_llama.integrity_recovery import IntegrityRecoveryRequest
 from runtime_llama.runtime_discovery import RuntimeEndpoint, discover_runtimes
 from runtime_llama.tailnet import TailnetConfig, TailnetHelper
 from runtime_llama.relay.config import RelayConfigStore
@@ -86,6 +88,8 @@ class _Operation:
         # The completion class of this attempt, when one was observed. It comes
         # only from the library's public type: the relay never re-classifies.
         self.integrity = None
+        # The shared attempt ledger, when the library produced one for this call.
+        self.tool_recovery = None
 
     def cancelled(self):
         return self.request.cancelled() or bool(
@@ -243,6 +247,29 @@ class RelayService:
                         report.corrections_used,
                         updates["tool_recovery_attempts"],
                     )
+            if isinstance(error, LLMIntegrityRecoveryError):
+                # The class and the refusal reason are the library's own words. The
+                # relay shows them next to the error code and adds no retry of its
+                # own: nothing here turns a refusal into a partial success.
+                self.registry.update(
+                    operation.request.request_id,
+                    integrity_recovery={
+                        "requested": True,
+                        "classification": error.classification,
+                        "reason": error.recovery_reason,
+                        "content_already_streamed": error.content_already_streamed,
+                        "corrections_used": error.tool_recovery.corrections_used,
+                        "max_corrections": error.tool_recovery.max_corrections,
+                        "exhausted": error.tool_recovery.exhausted,
+                    },
+                )
+                _LOG.warning(
+                    "Integrity recovery denied request_id=%s class=%s reason=%s corrections=%d",
+                    operation.request.request_id,
+                    error.classification,
+                    error.recovery_reason,
+                    error.tool_recovery.corrections_used,
+                )
             raise
         finally:
             cleanup_error = None
@@ -572,6 +599,7 @@ class RelayService:
             attempts.append(row)
         return {
             "corrections_used": report.corrections_used,
+            "max_corrections": report.max_corrections,
             "reasons": [
                 reason for attempt in report.attempts for reason in attempt.reasons
             ],
@@ -582,6 +610,25 @@ class RelayService:
             "usage_complete": report.usage_complete,
             "unknown_usage_fields": list(report.unknown_usage_fields),
         }
+
+    def _record_recovery(self, operation, recovery):
+        """What the authorized correction did, in the library's own counters.
+
+        Only the second fact is added here: a generation that spent no correction
+        shows zero corrections, and a refusal or exhaustion is recorded on the
+        failure path with the library's class and reason, never a relay-made-up one.
+        """
+        report = operation.tool_recovery
+        self.registry.update(
+            operation.request.request_id,
+            integrity_recovery={
+                "requested": True,
+                "max_corrections": recovery["max_corrections"],
+                "corrections_used": report.corrections_used if report else 0,
+                "exhausted": bool(report.exhausted) if report else False,
+                "classification": _completion_class(operation.integrity),
+            },
+        )
 
     def _record_event(self, operation, event):
         updates = {}
@@ -597,6 +644,7 @@ class RelayService:
         if event.server_timings is not None:
             updates["server_timings"] = event.server_timings.to_dict()
         if event.tool_recovery is not None:
+            operation.tool_recovery = event.tool_recovery
             updates.update(self._tool_recovery_updates(event.tool_recovery))
         if (integrity := getattr(event, "integrity", None)) is not None:
             # Projected as produced. A generation that never reached a terminal
@@ -631,9 +679,19 @@ class RelayService:
                 }
                 if request.num_predict is not None:
                     options["num_predict"] = request.num_predict
+                recovery = operation.snapshot.chat_recovery()
+                if recovery["enabled"]:
+                    # One explicit and finite decision, taken before the call: which
+                    # classes it may then correct stays the library's rule, and the
+                    # corrective request is the library's identical body.
+                    options["integrity_recovery"] = IntegrityRecoveryRequest(
+                        max_corrections=recovery["max_corrections"]
+                    )
                 if emit is None:
                     result = adapter.generate_with_metadata(request.messages, **options)
                     self._record_event(operation, result)
+                    if recovery["enabled"]:
+                        self._record_recovery(operation, recovery)
                     observed["reason"] = _completion_class(operation.integrity)
                     return result
                 events = adapter.stream_with_metadata(
@@ -649,6 +707,8 @@ class RelayService:
                             emit(event)
                 finally:
                     events.close()
+                if recovery["enabled"]:
+                    self._record_recovery(operation, recovery)
                 observed["reason"] = _completion_class(operation.integrity)
         except BaseException as error:
             observed["outcome"] = (

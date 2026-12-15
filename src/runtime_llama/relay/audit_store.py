@@ -179,6 +179,13 @@ _REASONS = frozenset(
         "relay_catalog_has_no_available_chat_models",
         "relay_access_environment_unavailable",
         "relay_runaway_generation",
+        # The three closed outcomes of an authorized integrity correction. They
+        # come from map_error() on the recovery path, where the row must survive:
+        # a withheld generation that silently left the archive would hide exactly
+        # the anomaly the operator turned the knob on to see.
+        "relay_integrity_recovery_exhausted",
+        "relay_integrity_recovery_refused",
+        "relay_integrity_content_already_published",
     }
 )
 _SESSION_SOURCES = {

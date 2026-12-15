@@ -13,6 +13,7 @@ from runtime_llama.embedding_halving import EmbeddingChunkSplitRequiredError
 from runtime_llama.errors import (
     LLMBackendError,
     LLMCancelledError,
+    LLMIntegrityRecoveryError,
     LLMRunawayError,
     LLMTimeoutError,
     LLMToolRecoveryError,
@@ -381,6 +382,23 @@ def map_error(error: BaseException) -> RelayError:
             # Clients can keep the published prefix without retrying the turn.
             return RelayError(422, "tool_protocol_error")
         return RelayError(502, error.terminal_reason)
+    if isinstance(error, LLMIntegrityRecoveryError):
+        # Three closed outcomes, each naming the class the library observed. The
+        # generic upstream code would hide why nothing was corrected.
+        details = {
+            "classification": error.classification,
+            "recovery_reason": error.recovery_reason,
+        }
+        if error.content_already_streamed:
+            # The client keeps the published prefix, as with a tool protocol failure.
+            return RelayError(
+                422, "relay_integrity_content_already_published", details=details
+            )
+        if str(error) == "integrity_recovery_exhausted":
+            return RelayError(
+                502, "relay_integrity_recovery_exhausted", details=details
+            )
+        return RelayError(502, "relay_integrity_recovery_refused", details=details)
     if isinstance(error, LLMRunawayError):
         return RelayError(502, "relay_runaway_generation")
     if isinstance(error, (ValueError, TypeError)):
