@@ -36,6 +36,11 @@ from runtime_llama.usage import (
     LLMUsageStats,
 )
 from runtime_llama.generation_integrity import GenerationAttemptObservation
+from runtime_llama.history_analysis import (
+    HistoryNormalizationReport,
+    HistoryNormalizationRequest,
+    analyze_chat_history,
+)
 from runtime_llama.embedding_preparation import PreparedEmbeddingInput
 from runtime_llama.embedding_stream import EmbeddingWindowStream
 from runtime_llama.logging import get_logger
@@ -197,6 +202,7 @@ class _StreamAccumulator:
         self._runtime_selection = None
         self._tool_recovery = None
         self._integrity = None
+        self._history_normalization: Optional[HistoryNormalizationReport] = None
 
     def consume(self, event: LLMStreamEvent) -> Iterator[str]:
         kind = str(event.kind or "")
@@ -327,6 +333,14 @@ class _StreamAccumulator:
     def visible_limit_reached(self) -> bool:
         return self._visible_limit_reached
 
+    def observe_history(self, report: Optional[HistoryNormalizationReport]) -> None:
+        """Attach the caller-requested description of the outgoing history.
+
+        The report describes what the caller is sending. It is carried through to
+        the result untouched and changes nothing about the request itself.
+        """
+        self._history_normalization = report
+
     def result(self) -> LLMCallResult:
         if not self._inspection_only:
             if self._usage is not None:
@@ -353,6 +367,7 @@ class _StreamAccumulator:
             runtime_selection=self._runtime_selection,
             tool_recovery=self._tool_recovery,
             integrity=self._integrity,
+            history_normalization=self._history_normalization,
         )
 
 
@@ -385,10 +400,13 @@ class BaseLLMAdapter(ABC):
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
         integrity_recovery: Any = None,
+        history_normalization: Any = None,
     ) -> Iterator[str]:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
         self._set_last_terminal_reason("")
+        history_report = self._describe_history(messages, history_normalization)
+        self._set_last_history_normalization(history_report)
         accumulator = _StreamAccumulator(
             self,
             visible_output_token_limit=num_predict,
@@ -396,6 +414,7 @@ class BaseLLMAdapter(ABC):
             thinking_sink=thinking_sink,
             collect_reasoning=False,
         )
+        accumulator.observe_history(history_report)
         events = None
         recovery_active = False
         try:
@@ -489,16 +508,20 @@ class BaseLLMAdapter(ABC):
         thinking_diagnostics: Optional[ThinkingDiagnosticsConfig] = None,
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
         integrity_recovery: Any = None,
+        history_normalization: Any = None,
     ) -> LLMCallResult:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
         self._set_last_terminal_reason("")
+        history_report = self._describe_history(messages, history_normalization)
+        self._set_last_history_normalization(history_report)
         accumulator = _StreamAccumulator(
             self,
             visible_output_token_limit=num_predict,
             thinking_diagnostics=thinking_diagnostics,
             thinking_sink=thinking_sink,
         )
+        accumulator.observe_history(history_report)
         visible_parts: List[str] = []
         events = None
         recovery_active = False
@@ -562,6 +585,7 @@ class BaseLLMAdapter(ABC):
                 runtime_selection=result.runtime_selection,
                 tool_recovery=result.tool_recovery,
                 integrity=result.integrity,
+                history_normalization=result.history_normalization,
             )
         except (
             LLMBackendError,
@@ -655,6 +679,36 @@ class BaseLLMAdapter(ABC):
 
     def _set_last_terminal_reason(self, reason: str) -> None:
         self._last_terminal_reason = str(reason or "")
+
+    def get_last_history_normalization(self) -> Optional[HistoryNormalizationReport]:
+        """The description of the history sent by the last invocation, if asked for.
+
+        ``None`` means the caller did not ask for an analysis, which is the
+        default. A report with ``outcome`` ``"unknown"`` means the analysis was
+        asked for and could not be made.
+        """
+        return getattr(self, "_last_history_normalization", None)
+
+    def _set_last_history_normalization(
+        self, report: Optional[HistoryNormalizationReport]
+    ) -> None:
+        self._last_history_normalization = report
+
+    def _describe_history(
+        self,
+        messages: Any,
+        history_normalization: Any,
+    ) -> Optional[HistoryNormalizationReport]:
+        """Read the opt-in and describe the history, before any request exists.
+
+        Reading it first is what makes a withheld policy refuse without spending a
+        generation: a policy this library does not admit must never reach a
+        runtime, and must never degrade into a different, quieter behavior.
+        """
+        request = HistoryNormalizationRequest.from_option(history_normalization)
+        if request is None:
+            return None
+        return analyze_chat_history(messages, request)
 
     def _raise_if_cancelled(
         self,

@@ -105,6 +105,7 @@ For release-wheel installation, authentication and HTTP examples, see the
 | Discover and route to loaded models | [Automatic routing with Strata and Radiance](docs/AUTOMATIC-RUNTIMES.md) · [Model discovery API](docs/MODEL-DISCOVERY.md) |
 | Run a Radiance endpoint through the SDK or the relay | [Radiance runtime contracts](docs/RADIANCE.md) |
 | Stream chat, recover tool calls and stop requests | [Tool-call recovery](docs/TOOL-RECOVERY.md) · [Stream timeouts and cancellation](docs/STREAM-TIMEOUTS.md) |
+| Observe an anomalous completion or describe an outgoing history | [Completion integrity and authorized correction](docs/TOOL-RECOVERY.md#completion-integrity-and-authorized-correction) · [History normalization](docs/HISTORY-NORMALIZATION.md) |
 | Serve a local API and configure OpenCode | [Local relay](docs/RELAY.md) |
 | Prepare inputs and distribute embedding work | [Embedding contracts](docs/EMBEDDING-CONTRACTS.md) · [Automatic embeddings](docs/AUTOMATIC-EMBEDDING.md) · [Replica discovery](docs/AUTOMATIC-EMBEDDING-REPLICAS.md) |
 | Stream embedding records or complete windows | [Progressive embedding](docs/PROGRESSIVE-EMBEDDING.md) · [Async windows](docs/ASYNC-EMBEDDING-WINDOWS.md) |

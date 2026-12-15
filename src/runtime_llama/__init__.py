@@ -18,6 +18,15 @@ into a corrective re-issue of the identical request, governed by
 :class:`IntegrityCorrectionBudget` counts for the invocation. A refusal or an
 exhausted budget is the typed :class:`LLMIntegrityRecoveryError`, never a
 simulated success.
+
+A caller may also ask what it is about to send. Passing
+:class:`HistoryNormalizationRequest` describes the outgoing history with
+:class:`HistoryNormalizationReport`: counts, roles, per-turn channel shapes from
+the same taxonomy, and the attributes the serialization will not send. The
+history itself stays unchanged line by line, with or without the analysis, and
+the policies that would exclude or compact turns are named and refused rather
+than implemented, because the collected evidence does not separate an anomalous
+assistant turn from a legitimate one.
 """
 
 from runtime_llama.contracts import (
@@ -77,6 +86,15 @@ from runtime_llama.integrity_recovery import (
     IntegrityRecoveryDecision,
     IntegrityRecoveryRequest,
     evaluate_integrity_recovery,
+)
+from runtime_llama.history_analysis import (
+    HISTORY_ANALYSIS_POLICY,
+    WITHHELD_POLICIES,
+    HistoryNormalizationError,
+    HistoryNormalizationReport,
+    HistoryNormalizationRequest,
+    HistoryTurnFacts,
+    analyze_chat_history,
 )
 from runtime_llama.usage import (
     LLMCallResult,
@@ -195,6 +213,13 @@ __all__ = [
     "IntegrityRecoveryDecision",
     "IntegrityCorrectionBudget",
     "evaluate_integrity_recovery",
+    "HISTORY_ANALYSIS_POLICY",
+    "WITHHELD_POLICIES",
+    "HistoryNormalizationRequest",
+    "HistoryNormalizationReport",
+    "HistoryTurnFacts",
+    "HistoryNormalizationError",
+    "analyze_chat_history",
     "MAX_INTEGRITY_CORRECTIONS",
     "LLMToolRecoveryAttempt",
     "LLMToolRecoveryReport",

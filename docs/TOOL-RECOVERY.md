@@ -128,6 +128,53 @@ Native output caps and the caller's limits continue to govern every attempt.
 An ordinary partial result suppresses candidate calls. A cap reached during a
 private correction can end recovery with a tool protocol error.
 
+## Completion integrity and authorized correction
+
+Every chat generation also reports a typed completion class on
+`LLMCallResult.integrity` and on the terminal `LLMStreamEvent`, derived from the
+structure of the answer alone: `final_content`, `valid_tool_call`,
+`reasoning_only`, `empty_completion`, `output_budget_exhausted`,
+`invalid_tool_proposal`, `transport_interrupted`, `cancelled`, `timeout`,
+`runaway_repetition`, `content_filter`, plus `unknown` when neither the provider
+terminal nor the channel shape supports a decision. No text comparison
+participates in that class, and `unknown` is never success. An observation that
+carries no usable channel stays visible: an HTTP 200 that delivered nothing
+usable is not reported as a usable completion.
+
+An anomalous class stays observed unless this invocation asks for more:
+
+```python
+from runtime_llama import IntegrityRecoveryRequest
+
+result = adapter.generate_with_metadata(
+    messages,
+    tools=tools,
+    integrity_recovery=IntegrityRecoveryRequest(max_corrections=1),
+)
+```
+
+A bare `True` is refused: it declares no finite budget. The option is accepted on
+`invoke_with_ctx`, `stream_with_ctx` and `stream_with_metadata`, and reaches them
+through `generate_with_metadata` and `generate`.
+
+| Aspect | Behavior |
+| --- | --- |
+| What is re-issued | The identical request, same runtime, model, configuration and `tool_choice`. `tool_choice: auto` is never forced into a tool call. |
+| Budget | One explicit finite budget per invocation, ceiling 3, shared with the tool-proposal corrections above. It never recurses. |
+| Correctable classes | `empty_completion`, `reasoning_only`, `transport_interrupted`, `timeout`, `runaway_repetition`. |
+| Never correctable | `output_budget_exhausted`, `content_filter`, `cancelled`. Repairing those would mean changing the budget, bypassing a filter or overriding the caller. |
+| Owned elsewhere | `invalid_tool_proposal` belongs to the declared-tool classifier, which spends the same budget. |
+| Refusals | Closed reasons only, for example `recovery_not_requested`, `content_already_published`, `server_tool_activity_possible`, `class_not_correctable`, `shared_correction_budget_exhausted`. |
+| Exhaustion or refusal | The typed `LLMIntegrityRecoveryError`, carrying the observed class, the refusal reason and the shared attempt ledger. Never a simulated success, never a second endpoint, never a model load, and never a re-executed tool. |
+| No opt-in | Exactly the previous behavior, one native request per invocation, `integrity` observed and nothing else. |
+
+A correction that is accepted replaces the anomalous attempt before anything of
+it was published; content that already reached the caller is never published a
+second time. The relay exposes the same policy through its own `chat_recovery`
+configuration section, described in [the relay document](RELAY.md). To describe
+the history a caller is about to send instead of the answer it received, see
+[History normalization](HISTORY-NORMALIZATION.md).
+
 ## Reports, usage and errors
 
 The additive public types are exported from `runtime_llama`:

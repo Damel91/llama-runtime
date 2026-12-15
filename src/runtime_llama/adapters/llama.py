@@ -50,6 +50,11 @@ from runtime_llama.integrity_recovery import (
     IntegrityRecoveryRequest,
     evaluate_integrity_recovery,
 )
+from runtime_llama.history_analysis import (
+    MESSAGE_ROLE_ALIASES,
+    SERIALIZABLE_MESSAGE_ROLES,
+    SERIALIZED_MESSAGE_FIELDS,
+)
 from runtime_llama.usage import (
     LLMCallResult,
     LLMGenerationIntegrity,
@@ -101,13 +106,9 @@ _RESERVED_REQUEST_FIELDS = {
     "model_path",
     "model_file",
 }
-_MESSAGE_FIELDS = (
-    "name",
-    "tool_calls",
-    "tool_call_id",
-    "function_call",
-    "reasoning_content",
-)
+# The published allow-list lives in history_analysis so the opt-in analysis can
+# name exactly what this serialization will not send.
+_MESSAGE_FIELDS = SERIALIZED_MESSAGE_FIELDS
 _GUARDED_TOOL_TEXT = "_guarded_tool_text"
 _TOOL_CALL_OPEN = "<tool_call>"
 _NATIVE_TOOL_ERRORS = frozenset(
@@ -389,7 +390,7 @@ class LlamaCppAdapter(LLMAdapter):
             if isinstance(message, Mapping):
                 item = deepcopy(dict(message))
                 role = str(item.get("role") or "").lower()
-                role = {"human": "user", "ai": "assistant"}.get(role, role)
+                role = MESSAGE_ROLE_ALIASES.get(role, role)
                 item["role"] = role
                 item.setdefault("content", "")
             else:
@@ -406,7 +407,7 @@ class LlamaCppAdapter(LLMAdapter):
                     value = getattr(message, key, None)
                     if value is not None:
                         item[key] = deepcopy(value)
-            if item["role"] not in {"system", "developer", "user", "assistant", "tool"}:
+            if item["role"] not in SERIALIZABLE_MESSAGE_ROLES:
                 raise ValueError("llama_unsupported_message_role")
             projected.append(item)
         if not projected:
@@ -1709,10 +1710,15 @@ class LlamaCppAdapter(LLMAdapter):
         thinking_sink: Optional[ThinkingDiagnosticSink] = None,
         _progressive_tool_text: bool = False,
         integrity_recovery: Any = None,
+        history_normalization: Any = None,
     ) -> Iterator[LLMStreamEvent]:
         self._set_last_usage(None)
         self._set_last_server_timings(None)
         self._set_last_terminal_reason("")
+        # Read the opt-in before the generator is even built, so a policy this
+        # library does not admit cannot reach the transport at all.
+        history_report = self._describe_history(messages, history_normalization)
+        self._set_last_history_normalization(history_report)
         events = self._iter_invocation_events(
             messages,
             num_ctx=num_ctx,
@@ -1737,6 +1743,7 @@ class LlamaCppAdapter(LLMAdapter):
             thinking_sink=thinking_sink,
             collect_reasoning=False,
         )
+        accumulator.observe_history(history_report)
         terminal: Optional[LLMStreamEvent] = None
         recovery_active = False
         text_published = False
@@ -1812,6 +1819,7 @@ class LlamaCppAdapter(LLMAdapter):
                 runtime_selection=result.runtime_selection,
                 tool_recovery=result.tool_recovery,
                 integrity=result.integrity,
+                history_normalization=result.history_normalization,
             )
         except (
             LLMBackendError,

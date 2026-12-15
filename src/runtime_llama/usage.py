@@ -12,6 +12,7 @@ from runtime_llama.generation_integrity import (
     ObservationProvenance,
     classify_generation_integrity,
 )
+from runtime_llama.history_analysis import HistoryNormalizationReport
 
 
 class RuntimeSelection(Protocol):
@@ -512,6 +513,7 @@ class LLMStreamEvent:
     runtime_selection: RuntimeSelection | None = None
     tool_recovery: LLMToolRecoveryReport | None = None
     integrity: Optional[LLMGenerationIntegrity] = None
+    history_normalization: Optional[HistoryNormalizationReport] = None
 
 
 @dataclass(frozen=True)
@@ -529,3 +531,4 @@ class LLMCallResult:
     runtime_selection: RuntimeSelection | None = None
     tool_recovery: LLMToolRecoveryReport | None = None
     integrity: Optional[LLMGenerationIntegrity] = None
+    history_normalization: Optional[HistoryNormalizationReport] = None
