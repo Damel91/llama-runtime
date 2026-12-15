@@ -21,6 +21,7 @@ from runtime_llama.errors import (
     LLMIntegrityRecoveryError,
     LLMToolRecoveryError,
 )
+from runtime_llama.history_analysis import HistoryNormalizationRequest
 from runtime_llama.integrity_recovery import IntegrityRecoveryRequest
 from runtime_llama.runtime_discovery import RuntimeEndpoint, discover_runtimes
 from runtime_llama.tailnet import TailnetConfig, TailnetHelper
@@ -88,6 +89,7 @@ class _Operation:
         # The completion class of this attempt, when one was observed. It comes
         # only from the library's public type: the relay never re-classifies.
         self.integrity = None
+        self.history_normalization = None
         # The shared attempt ledger, when the library produced one for this call.
         self.tool_recovery = None
 
@@ -611,6 +613,26 @@ class RelayService:
             "unknown_usage_fields": list(report.unknown_usage_fields),
         }
 
+    @staticmethod
+    def _history_projection(report) -> dict:
+        """The history description as counts, with no turn list and no text.
+
+        The report itself already carries no content. This projection also drops
+        the per-turn list and the per-role breakdown: the console reads one line
+        per request, and a long history would otherwise turn the telemetry into a
+        second copy of the request. Field names the serialization withholds are
+        caller-chosen, so only how many there are gets reported.
+        """
+        return {
+            "outcome": report.outcome,
+            "reason": report.reason or "",
+            "message_count": report.message_count,
+            "assistant_turn_count": report.assistant_turn_count,
+            "anomalous_candidate_count": report.anomalous_candidate_count,
+            "dropped_field_count": len(report.dropped_field_names),
+            "details_truncated": bool(report.details_truncated),
+        }
+
     def _record_recovery(self, operation, recovery):
         """What the authorized correction did, in the library's own counters.
 
@@ -651,6 +673,12 @@ class RelayService:
             # carries no class, and the relay does not invent one here.
             operation.integrity = integrity
             updates["integrity"] = integrity.to_dict()
+        if (history := getattr(event, "history_normalization", None)) is not None:
+            # The library's own description of the history this invocation sent.
+            # Projected as produced, counts only, and never read back from a
+            # shared last-invocation snapshot.
+            operation.history_normalization = history
+            updates["history_normalization"] = self._history_projection(history)
         if getattr(event, "terminal_reason", ""):
             updates["terminal_reason"] = event.terminal_reason
         if updates:
@@ -686,6 +714,14 @@ class RelayService:
                     # corrective request is the library's identical body.
                     options["integrity_recovery"] = IntegrityRecoveryRequest(
                         max_corrections=recovery["max_corrections"]
+                    )
+                history = operation.snapshot.chat_history(selection.model.id)
+                if history["enabled"]:
+                    # The other explicit decision, also taken before the call: describe
+                    # the history this request is about to send. The description is the
+                    # library's own and the body stays the one the caller asked for.
+                    options["history_normalization"] = HistoryNormalizationRequest(
+                        detail_limit=history["detail_limit"]
                     )
                 if emit is None:
                     result = adapter.generate_with_metadata(request.messages, **options)

@@ -203,6 +203,52 @@ embedding requests never carry this option. A new configuration revision changes
 the next invocation, and the live behavior on the operator's own runtime is
 qualified separately from the deterministic tests.
 
+## Opt-in history observation
+
+A caller that keeps its own conversation can ask the relay, per request, to say
+what the history it is about to send looks like structurally. The optional
+`chat_history` section makes that request on the operator's behalf:
+
+```json
+{
+  "config": {
+    "chat_history": { "enabled": true, "detail_limit": 64 },
+    "model_overrides": {
+      "some-model": { "chat_history": { "enabled": false, "detail_limit": 64 } }
+    }
+  },
+  "revision": 5
+}
+```
+
+The section defaults to `{"enabled": false, "detail_limit": 64}`, and an absent
+section is exactly the behavior without it: no option reaches the runtime, the
+request body and the number of native calls are unchanged, and the operation
+summary carries no history field at all. Both fields are required when the section
+is present; `detail_limit` is a whole count from 1 to 1024, the ceiling the library
+itself publishes, and a bare boolean is refused because it names no bound. A model
+override states the complete decision for that one route and never reaches another
+model; without an override the global section applies.
+
+What comes back is the library's own description: an outcome, a reason and counts
+— messages, assistant turns, anomalous candidates, withheld field names, and
+whether the per-turn detail list was truncated. The console shows those counts
+beside the recovery ones. No turn, no role breakdown and no text from the caller or
+the model is ever projected, so the relay's telemetry cannot become a second copy
+of the request. Nothing is added to the audit archive: the description is telemetry
+that leaves no stored row, the schema keeps its existing columns and retention, and
+a description never changes what a stored row says.
+
+This section observes and removes no turns. The destructive policies — dropping
+reasoning-only turns, compacting older turns — are not admissible here and are
+refused by the library, because the population evidence for separating anomalous
+turns from legitimate ones does not exist yet. Enabling this section is how that
+evidence would be gathered. Chat only: the embedding path never sees the option,
+and a client cannot request the analysis through the OpenAI-compatible body, whose
+unknown fields are refused. A refusal of an already-valid configuration is reported
+as `relay_history_observation_refused`, a relay defect rather than a client
+mistake. See [history normalization](HISTORY-NORMALIZATION.md).
+
 ## Console access
 
 The console uses its own local administration session. A relay inference key

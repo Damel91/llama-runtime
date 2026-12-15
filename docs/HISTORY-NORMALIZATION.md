@@ -120,6 +120,17 @@ normalization is description.
 ## Scope
 
 Chat only. Embedding requests keep their own preparation and their own recovery
-contract and never learn about this option. Activating this in the relay, with a
-configuration section and audit columns, is a separate change with its own
-decision, exactly as completion-integrity recovery was.
+contract and never learn about this option.
+
+The relay now offers the same opt-in as its own `chat_history` configuration
+section, globally and per model route, off by default, so an operator can observe
+real conversations without every application passing the option itself. That
+activation adds no destructive policy and no audit column: the report is projected
+as telemetry counts only, and the archive keeps its existing schema and retention.
+See [the relay guide](RELAY.md).
+
+Nothing here removes a turn: this section removes no turns. The policies that
+would are not admissible and are refused until the population evidence exists to
+separate an anomalous reasoning-only turn from a deliberate one, and the relay
+section is precisely how that evidence would be gathered: it reports how often the
+anomalous shape appears in real histories without changing any of them.

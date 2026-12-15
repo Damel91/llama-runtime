@@ -44,6 +44,7 @@ function requestCard(summary, active) {
     ["Configuration", summary.generation], ["Client elapsed", formatMs(summary.elapsed_ms)], ["Corrections used", summary.corrections_used], ["Terminal reason", summary.terminal_reason],
     ["Completion class", summary.integrity?.classification], ["Class provenance", summary.integrity?.provenance], ["Native finish reason", summary.integrity?.native_finish_reason],
     ["Recovery requested", summary.integrity_recovery?.requested], ["Recovery ceiling", summary.integrity_recovery?.max_corrections], ["Recovery reason", summary.integrity_recovery?.reason],
+    ["History outcome", summary.history_normalization?.outcome], ["History messages", summary.history_normalization?.message_count], ["History candidates", summary.history_normalization?.anomalous_candidate_count], ["History reason", summary.history_normalization?.reason],
     ["Accepted tokens", formatNumber(summary.usage?.total_tokens)], ["Observed attempt tokens", formatNumber(summary.observed_usage?.total_tokens)], ["All-attempt tokens", formatNumber(summary.total_usage?.total_tokens)], ["Coordinator wall time", formatMs(summary.coordinator_elapsed_ms)],
   ]) detailPair(grid, label, unknown(value));
   card.append(grid);
@@ -170,6 +171,17 @@ function telemetryRequestCard(summary) {
     values.push(["Recovery ceiling", formatNumber(summary.integrity_recovery.max_corrections)]);
     values.push(["Corrections spent", formatNumber(summary.integrity_recovery.corrections_used)]);
     if (summary.integrity_recovery.reason) values.push(["Recovery reason", summary.integrity_recovery.reason]);
+  }
+  if (summary.history_normalization) {
+    // The one description the relay asked for about the history this request sent,
+    // in the library's own counts. Counts only: the console never receives a turn,
+    // a role breakdown or any text from the conversation.
+    values.push(["History outcome", unknown(summary.history_normalization.outcome)]);
+    values.push(["History messages", formatNumber(summary.history_normalization.message_count)]);
+    values.push(["Assistant turns", formatNumber(summary.history_normalization.assistant_turn_count)]);
+    values.push(["Anomalous candidates", formatNumber(summary.history_normalization.anomalous_candidate_count)]);
+    values.push(["Withheld fields", formatNumber(summary.history_normalization.dropped_field_count)]);
+    if (summary.history_normalization.reason) values.push(["History reason", summary.history_normalization.reason]);
   }
   if (summary.terminal_reason) values.push(["Terminal reason", summary.terminal_reason]);
   if (summary.error_code) values.push(["Error code", summary.error_code]);

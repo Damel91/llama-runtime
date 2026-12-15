@@ -186,6 +186,11 @@ _REASONS = frozenset(
         "relay_integrity_recovery_exhausted",
         "relay_integrity_recovery_refused",
         "relay_integrity_content_already_published",
+        # The relay builds the history-analysis request itself from a section it
+        # already validated, so a refusal is a relay defect on a chat invocation.
+        # The row must survive: an observed failure that silently left the archive
+        # would hide the only sign that the operator's knob is misconfigured.
+        "relay_history_observation_refused",
     }
 )
 _SESSION_SOURCES = {

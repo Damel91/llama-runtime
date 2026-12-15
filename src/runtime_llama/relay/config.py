@@ -21,6 +21,10 @@ from typing import Any
 
 from runtime_llama.automatic_embedding import AutomaticEmbeddingConfig
 from runtime_llama.configuration import AdapterProfile
+from runtime_llama.history_analysis import (
+    DEFAULT_HISTORY_DETAIL_TURNS,
+    MAX_HISTORY_DETAIL_TURNS,
+)
 from runtime_llama.runtime_discovery import RuntimeEndpoint
 from runtime_llama.tailnet import TailnetConfig
 
@@ -39,11 +43,17 @@ _CONFIG_FIELDS = frozenset(
         "tailnet",
         "telemetry",
         "chat_recovery",
+        "chat_history",
     }
 )
 TELEMETRY_SETTING_FIELDS = frozenset({"retained_observations", "retained_max_age_sec"})
 CHAT_RECOVERY_FIELDS = frozenset({"enabled", "max_corrections"})
 CHAT_RECOVERY_MAX_CORRECTIONS = 3
+CHAT_HISTORY_FIELDS = frozenset({"enabled", "detail_limit"})
+# The relay cannot widen what the library admits: the ceiling here is the
+# library's own published maximum, so a relay configuration can never ask for a
+# larger per-turn detail list than the analysis is willing to produce.
+CHAT_HISTORY_MAX_DETAIL_TURNS = MAX_HISTORY_DETAIL_TURNS
 LLM_SETTING_FIELDS = frozenset(
     {
         "temperature",
@@ -134,6 +144,12 @@ def default_config() -> dict[str, Any]:
         # Corrective recovery is a relay-side decision, off until the operator
         # asks for it: an absent section is exactly today's behaviour.
         "chat_recovery": {"enabled": False, "max_corrections": 1},
+        # Describing the outgoing history is the same kind of relay-side
+        # decision, and it describes only: the request body never changes.
+        "chat_history": {
+            "enabled": False,
+            "detail_limit": DEFAULT_HISTORY_DETAIL_TURNS,
+        },
     }
 
 
@@ -211,6 +227,32 @@ def _chat_recovery_settings(value: Any) -> dict:
     limit = value["max_corrections"]
     if type(limit) is not int or not 1 <= limit <= CHAT_RECOVERY_MAX_CORRECTIONS:
         raise RelayConfigError("relay_chat_recovery_max_corrections_invalid")
+    return dict(value)
+
+
+def _chat_history_settings(value: Any) -> dict:
+    """Validate the one relay-side history-observation knob, off by default.
+
+    The library accepts the analysis opt-in per invocation, so this section does
+    not travel through the adapter profile either: describing the history a
+    request is about to send is a relay decision, and only the exact shape
+    ``{"enabled": bool, "detail_limit": int}`` states it. A naked boolean is
+    refused because it states no bound on how many turns may be described, and
+    the ceiling is the library's own so a relay configuration can never ask for
+    more detail than the analysis is willing to produce.
+    """
+    value = _object(value, "relay_chat_history_must_be_object")
+    if set(value) - CHAT_HISTORY_FIELDS:
+        raise RelayConfigError("relay_chat_history_fields_invalid")
+    if set(value) != CHAT_HISTORY_FIELDS:
+        raise RelayConfigError("relay_chat_history_fields_incomplete")
+    if not isinstance(value["enabled"], bool):
+        raise RelayConfigError("relay_chat_history_enabled_invalid")
+    limit = value["detail_limit"]
+    if type(limit) is not int:
+        raise RelayConfigError("relay_chat_history_detail_limit_invalid")
+    if not 1 <= limit <= CHAT_HISTORY_MAX_DETAIL_TURNS:
+        raise RelayConfigError("relay_chat_history_detail_limit_out_of_range")
     return dict(value)
 
 
@@ -342,13 +384,19 @@ def validate_config(value: Mapping, *, previous: Mapping | None = None) -> dict:
         }
     _llm_settings(config["llm_defaults"])
     _embedding_settings(config["embedding_defaults"])
+    # Resolved before the per-model overrides so an override is always validated
+    # against a complete global section, never against a missing one.
+    if "chat_history" in config:
+        config["chat_history"] = _chat_history_settings(config["chat_history"])
+    else:
+        config["chat_history"] = default_config()["chat_history"]
     overrides = _object(
         config["model_overrides"], "relay_model_overrides_must_be_object"
     )
     for model, override in overrides.items():
         _text(model, "relay_model_override_name_invalid")
         override = _object(override, "relay_model_override_must_be_object")
-        if set(override) - {"llm", "embedding"}:
+        if set(override) - {"llm", "embedding", "chat_history"}:
             raise RelayConfigError("relay_model_override_fields_invalid")
         if "llm" in override:
             _object(override["llm"], "relay_llm_settings_must_be_object")
@@ -357,6 +405,12 @@ def validate_config(value: Mapping, *, previous: Mapping | None = None) -> dict:
             _object(override["embedding"], "relay_embedding_settings_must_be_object")
             _embedding_settings(
                 {**config["embedding_defaults"], **override["embedding"]}
+            )
+        if "chat_history" in override:
+            # Validated against the global section so an override can only ever
+            # state a complete, admissible decision for this model route.
+            _chat_history_settings(
+                {**config["chat_history"], **override["chat_history"]}
             )
     tailnet = config["tailnet"]
     if tailnet is not None:
@@ -451,6 +505,21 @@ class RelayConfigSnapshot:
         invocation from the snapshot that invocation already holds.
         """
         return dict(self._data["chat_recovery"])
+
+    def chat_history(self, model: str = "") -> dict:
+        """The relay-side history-observation decision for one model route.
+
+        The global section is the operator's decision for this distribution; a
+        model override, when present, states the complete admissible decision for
+        that route and never leaks into another model. Read per invocation from
+        the snapshot that invocation already holds, so a configuration change
+        needs a new revision and never reaches an in-flight request.
+        """
+        section = dict(self._data["chat_history"])
+        override = self._data["model_overrides"].get(model, {}).get("chat_history")
+        if override:
+            section.update(override)
+        return section
 
 
 class RelayConfigStore:

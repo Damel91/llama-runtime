@@ -173,7 +173,9 @@ it was published; content that already reached the caller is never published a
 second time. The relay exposes the same policy through its own `chat_recovery`
 configuration section, described in [the relay document](RELAY.md). To describe
 the history a caller is about to send instead of the answer it received, see
-[History normalization](HISTORY-NORMALIZATION.md).
+[History normalization](HISTORY-NORMALIZATION.md); the relay offers that opt-in as
+its own `chat_history` section, which removes no turns and names no policy that is
+not admissible in the library.
 
 ## Reports, usage and errors
 

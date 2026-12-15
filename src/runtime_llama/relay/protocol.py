@@ -18,6 +18,7 @@ from runtime_llama.errors import (
     LLMTimeoutError,
     LLMToolRecoveryError,
 )
+from runtime_llama.history_analysis import HistoryNormalizationError
 
 
 class RelayError(Exception):
@@ -401,6 +402,13 @@ def map_error(error: BaseException) -> RelayError:
         return RelayError(502, "relay_integrity_recovery_refused", details=details)
     if isinstance(error, LLMRunawayError):
         return RelayError(502, "relay_runaway_generation")
+    if isinstance(error, HistoryNormalizationError):
+        # The relay builds this request itself from an already-validated section,
+        # so a refusal here is a relay defect, never a client mistake: the generic
+        # ValueError branch would blame the caller with relay_invalid_request.
+        return RelayError(
+            500, "relay_history_observation_refused", details={"reason": error.code}
+        )
     if isinstance(error, (ValueError, TypeError)):
         return RelayError(400, "relay_invalid_request")
     if isinstance(error, LLMBackendError):
