@@ -405,9 +405,13 @@ def test_static_assets_and_inert_admin_reads_are_served_without_native_probe():
 def test_foreign_sites_cannot_bootstrap_admin_session(headers):
     with client() as (api, _):
         response = api.get("/api/admin/session", headers=headers)
-        assert response.status_code == (
-            400 if headers.get("Host") == "[broken" else 403
-        )
+        if headers.get("Host") == "[broken":
+            # A malformed Host is refused either while the ASGI layer parses it or
+            # by the relay's own origin check, and that boundary moves with the
+            # resolved Starlette version. Both refusals deny the admin session.
+            assert response.status_code in {400, 403}
+        else:
+            assert response.status_code == 403
         assert "admin_token" not in response.text
         assert (
             api.options(
