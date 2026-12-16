@@ -155,7 +155,7 @@ from runtime_llama.tailnet import TailnetConfig, TailnetError, TailnetHelper
 
 from runtime_llama.embedding_records import EmbeddingRecordResult, EmbeddingRecordStream
 
-__version__ = "0.23.0"
+__version__ = "0.24.0"
 
 __all__ = [
     "StrataAdapter",
